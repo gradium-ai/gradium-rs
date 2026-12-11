@@ -90,8 +90,10 @@ impl SttStream {
                 p::Response::Ready(ready) => break ready,
                 p::Response::Unknown => continue,
                 p::Response::Log(log) => crate::log_server_message(&log.level, &log.message),
-                p::Response::Error { code, message, .. } => {
-                    anyhow::bail!("error from server {code}: {message}")
+                p::Response::Error { code, message, error_class, .. } => {
+                    return Err(
+                        crate::ServerError { code: Some(code), message, error_class }.into()
+                    );
                 }
                 response => anyhow::bail!("unexpected first message from server: {response:?}"),
             }
@@ -190,8 +192,13 @@ impl SttStream {
 
         match &msg {
             p::Response::EndOfStream { .. } => return Ok(None),
-            p::Response::Error { code, message, .. } => {
-                anyhow::bail!("error from server {code}: {message}")
+            p::Response::Error { code, message, error_class, .. } => {
+                return Err(crate::ServerError {
+                    code: Some(*code),
+                    message: message.clone(),
+                    error_class: error_class.clone(),
+                }
+                .into());
             }
             _ => {}
         }
@@ -415,8 +422,13 @@ impl SttStreamReceiver {
 
         match &msg {
             p::Response::EndOfStream { .. } => return Ok(None),
-            p::Response::Error { code, message, .. } => {
-                anyhow::bail!("error from server {code}: {message}")
+            p::Response::Error { code, message, error_class, .. } => {
+                return Err(crate::ServerError {
+                    code: Some(*code),
+                    message: message.clone(),
+                    error_class: error_class.clone(),
+                }
+                .into());
             }
             _ => {}
         }
