@@ -324,6 +324,9 @@ pub mod tts {
             code: Option<i64>,
             /// Error message
             message: String,
+            /// Set when the request caused the error; see [`crate::ServerError`]
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            error_class: Option<String>,
             /// Optional client request ID for multiplexing
             #[serde(default, skip_serializing_if = "Option::is_none")]
             client_req_id: Option<String>,
@@ -583,6 +586,9 @@ pub mod stt {
             code: i64,
             /// Error message
             message: String,
+            /// Set when the request caused the error; see [`crate::ServerError`]
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            error_class: Option<String>,
             /// Identifies the logical request on a multiplexed connection.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             client_req_id: Option<String>,

@@ -75,7 +75,7 @@ async fn main() -> Result<()> {
                         break;
                     }
                 }
-                Response::Error { code, message, client_req_id } => {
+                Response::Error { code, message, client_req_id, .. } => {
                     let id = client_req_id.as_deref().unwrap_or("unknown");
                     eprintln!("[{id}] error {code:?}: {message}");
                 }
