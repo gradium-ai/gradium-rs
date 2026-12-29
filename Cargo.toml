@@ -1,6 +1,6 @@
 [package]
 name = "gradium"
-version = "0.1.18"
+version = "0.2.0"
 edition = "2024"
 authors = ["Gradium Team"]
 description = "Rust client library for the Gradium Voice AI API."
@@ -12,17 +12,25 @@ keywords = ["tts", "speech", "audio", "gradium", "text-to-speech"]
 categories = ["api-bindings", "multimedia::audio"]
 readme = "README.md"
 
+[lints]
+workspace = true
+
+[workspace.lints.clippy]
+ignored_unit_patterns = "warn"
+unused_async = "warn"
+
 [dependencies]
-anyhow = "1"
-base64 = "0.22.1"
-futures-util = "0.3.31"
-reqwest = { version = "0.13.2", default-features = false, features = ["json", "stream", "multipart"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0.145"
-tokio = { version = "1.35.1", features = ["full", "tracing"] }
+anyhow = "1.0.0"
+base64 = "0.22.0"
+bon = "3.0.0"
+futures-util = "0.3.0"
+reqwest = { version = "0.13.0", default-features = false, features = ["json", "stream", "multipart"] }
+serde = { version = "1.0.0", features = ["derive"] }
+serde_json = "1.0.0"
+tokio = { version = "1.0.0", features = ["full", "tracing"] }
 tokio-tungstenite = { version = "0.28.0", default-features = false }
-url = "2.5.7"
-tracing = "0.1"
+url = "2.0.0"
+tracing = "0.1.0"
 
 [features]
 default = ["native-tls"]
@@ -30,5 +38,5 @@ native-tls = ["reqwest/native-tls", "tokio-tungstenite/connect", "tokio-tungsten
 rustls = ["reqwest/rustls", "tokio-tungstenite/connect", "tokio-tungstenite/rustls-tls-webpki-roots"]
 
 [dev-dependencies]
-tracing-subscriber = { version = "0.3", features = ["fmt"] }
-clap = { version = "4.3.7", features = ["derive"] }
+tracing-subscriber = { version = "0.3.0", features = ["fmt"] }
+clap = { version = "4.0.0", features = ["derive"] }

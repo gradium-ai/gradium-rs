@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use gradium::{
-    Client,
-    protocol::{stt, tts},
+    ApiKey, Client, Location,
+    api::{Seconds, SttSetup, TtsSetup},
 };
 use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
@@ -53,10 +53,11 @@ async fn tts_completes_the_websocket_close_handshake() -> anyhow::Result<()> {
         ws.flush().await?;
         Ok::<(), anyhow::Error>(())
     });
-    let client = Client::new("test").with_base_url(&format!("http://{address}/api"))?;
-    let result = client.tts("Hello", tts::Setup::new("voice")).await?;
+    let client = Client::from_location(ApiKey::from("test"), Location::Default)
+        .with_base_url(format!("http://{address}/api"))?;
+    let result = client.tts(TtsSetup::builder().voice_id("voice").build(), "Hello").await?;
     assert_eq!(result.raw_data(), [1, 2, 3, 4]);
-    assert_eq!(result.request_id(), "close-test");
+    assert_eq!(result.request_id().as_str(), "close-test");
     server.await??;
     Ok(())
 }
@@ -94,12 +95,13 @@ async fn stt_completes_the_close_handshake_and_preserves_the_transcript() -> any
         ws.flush().await?;
         Ok::<(), anyhow::Error>(())
     });
-    let client = Client::new("test").with_base_url(&format!("http://{address}/api"))?;
-    let result = client.stt(vec![1, 2], stt::Setup::default()).await?;
-    assert_eq!(result.request_id(), "close-test");
+    let client = Client::from_location(ApiKey::from("test"), Location::Default)
+        .with_base_url(format!("http://{address}/api"))?;
+    let result = client.stt(SttSetup::builder().build(), vec![1, 2]).await?;
+    assert_eq!(result.request_id().as_str(), "close-test");
     assert_eq!(result.text_with_timestamps().len(), 1);
     assert_eq!(result.text_with_timestamps()[0].text, "Hello");
-    assert_eq!(result.text_with_timestamps()[0].stop_s, 1.0);
+    assert_eq!(result.text_with_timestamps()[0].stop_s, Some(Seconds(1.0)));
     server.await??;
     Ok(())
 }
@@ -115,8 +117,9 @@ async fn tts_acknowledges_a_server_initiated_close() -> anyhow::Result<()> {
         assert!(matches!(close, Message::Close(_)));
         Ok::<(), anyhow::Error>(())
     });
-    let client = Client::new("test").with_base_url(&format!("http://{address}/api"))?;
-    let result = client.tts("Hello", tts::Setup::new("voice")).await?;
+    let client = Client::from_location(ApiKey::from("test"), Location::Default)
+        .with_base_url(format!("http://{address}/api"))?;
+    let result = client.tts(TtsSetup::builder().voice_id("voice").build(), "Hello").await?;
     assert_eq!(result.raw_data(), [1, 2, 3, 4]);
     server.await??;
     Ok(())
@@ -130,8 +133,9 @@ async fn tts_preserves_completed_audio_when_the_peer_drops_after_eos() -> anyhow
         drop(serve_result(listener).await?);
         Ok::<(), anyhow::Error>(())
     });
-    let client = Client::new("test").with_base_url(&format!("http://{address}/api"))?;
-    let result = client.tts("Hello", tts::Setup::new("voice")).await?;
+    let client = Client::from_location(ApiKey::from("test"), Location::Default)
+        .with_base_url(format!("http://{address}/api"))?;
+    let result = client.tts(TtsSetup::builder().voice_id("voice").build(), "Hello").await?;
     assert_eq!(result.raw_data(), [1, 2, 3, 4]);
     server.await??;
     Ok(())
@@ -150,10 +154,13 @@ async fn tts_bounds_the_wait_for_a_peer_close_response() -> anyhow::Result<()> {
         std::future::pending::<()>().await;
         Ok::<(), anyhow::Error>(())
     });
-    let client = Client::new("test").with_base_url(&format!("http://{address}/api"))?;
-    let result =
-        tokio::time::timeout(Duration::from_secs(7), client.tts("Hello", tts::Setup::new("voice")))
-            .await??;
+    let client = Client::from_location(ApiKey::from("test"), Location::Default)
+        .with_base_url(format!("http://{address}/api"))?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(7),
+        client.tts(TtsSetup::builder().voice_id("voice").build(), "Hello"),
+    )
+    .await??;
     assert_eq!(result.raw_data(), [1, 2, 3, 4]);
     received_close.await?;
     server.abort();

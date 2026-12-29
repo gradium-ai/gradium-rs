@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
-use gradium::{Client, protocol::tts};
+use gradium::{
+    ApiKey, Client, Location,
+    api::{TtsResponse, TtsSetup},
+};
 use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Clone)]
@@ -25,9 +28,9 @@ fn flushed_preserves_optional_request_identity() {
         if let Some(id) = client_req_id {
             value["client_req_id"] = id.into();
         }
-        let response: tts::Response = serde_json::from_value(value.clone()).unwrap();
-        assert!(matches!(&response, tts::Response::Flushed { client_req_id: id }
-            if id.as_deref() == client_req_id));
+        let response: TtsResponse = serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(&response, TtsResponse::Flushed(flushed)
+            if flushed.client_req_id == client_req_id.map(Into::into)));
         assert_eq!(serde_json::to_value(response).unwrap(), value);
     }
 }
@@ -81,16 +84,19 @@ async fn one_shot_tts_keeps_audio_before_and_after_flush() -> anyhow::Result<()>
         }
         Ok::<(), anyhow::Error>(())
     });
-    let client = Client::new("test-key").with_base_url(&format!("http://{address}/api"))?;
+    let client = Client::from_location(ApiKey::from("test-key"), Location::Default)
+        .with_base_url(format!("http://{address}/api"))?;
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        client
-            .tts("Hello and welcome. <flush> How can I help you today?", tts::Setup::new("voice")),
+        client.tts(
+            TtsSetup::builder().voice_id("voice").build(),
+            "Hello and welcome. <flush> How can I help you today?",
+        ),
     )
     .await??;
     assert_eq!(result.raw_data(), [1, 2, 3, 4]);
     assert_eq!(result.sample_rate(), 24000);
-    assert_eq!(result.request_id(), "flush-test");
+    assert_eq!(result.request_id().as_str(), "flush-test");
     server.await??;
     let warnings = String::from_utf8(logs.0.lock().unwrap().clone())?;
     assert!(warnings.contains("WARN"));
@@ -107,8 +113,8 @@ fn unknown_response_types_default_to_unknown_but_known_malformed_messages_fail()
         serde_json::json!({"type": "stats", "json_stats": "{}", "client_req_id": "request-1"}),
     ] {
         assert!(matches!(
-            serde_json::from_value::<tts::Response>(value).unwrap(),
-            tts::Response::Unknown
+            serde_json::from_value::<TtsResponse>(value).unwrap(),
+            TtsResponse::Unknown
         ));
     }
     for value in [
@@ -117,6 +123,6 @@ fn unknown_response_types_default_to_unknown_but_known_malformed_messages_fail()
         serde_json::json!({}),
         serde_json::json!({"type": 42}),
     ] {
-        assert!(serde_json::from_value::<tts::Response>(value).is_err());
+        assert!(serde_json::from_value::<TtsResponse>(value).is_err());
     }
 }
