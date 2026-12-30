@@ -33,7 +33,7 @@ where
         assert_eq!(receive(&mut socket).await?["type"], "setup");
         let ready = json!({
             "type": "ready", "model_name": "default", "sample_rate": 24000, "frame_size": 480,
-            "delay_in_frames": 0, "request_id": "id"
+            "delay_in_frames": 0, "request_id": "id", "text_stream_names": ["source"]
         });
         send(&mut socket, ready).await?;
         tokio::time::timeout(Duration::from_secs(5), serve(socket)).await?
@@ -238,5 +238,18 @@ async fn an_end_that_comes_before_the_whole_input_is_an_error() -> anyhow::Resul
     let error = error.expect("the output is cut short").to_string();
     assert!(error.contains("before it got the whole input"), "{error}");
     server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn streams_give_the_model_and_the_text_streams_of_the_server() -> anyhow::Result<()> {
+    let (client, _server) = server(|_| async { Ok(()) }).await?;
+    let output = client.tts_stream(setup(), "Hello").await?;
+    assert_eq!(output.model_name(), "default");
+
+    let (client, _server) = server(|_| async { Ok(()) }).await?;
+    let output = client.stt_stream(SttSetup::builder().build(), vec![0; 2]).await?;
+    assert_eq!(output.model_name(), "default");
+    assert_eq!(output.text_stream_names(), ["source"]);
     Ok(())
 }

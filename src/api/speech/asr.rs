@@ -7,7 +7,7 @@ pub use realtime::*;
 use super::{
     AudioInput, AudioRequest, ClientReqId, EndOfStreamRequest, EndOfStreamResponse, ErrorResponse,
     Frames, Hertz, JsonEncoded, LogLevel, LogResponse, ModelName, Notice, ReadyResponse, RequestId,
-    Residency, Samples, StreamId, TextWithTimestamps, joined,
+    Residency, Samples, StreamId, StreamName, TextWithTimestamps, joined,
 };
 use crate::Client;
 use crate::api::speech::exchange::Exchange;
@@ -303,6 +303,15 @@ impl SttStream {
     /// The delay of the model, when the server tells.
     pub fn delay_in_frames(&self) -> Option<Frames> {
         self.ready.delay_in_frames
+    }
+
+    /// The name of the model, as the server gives it once the request is set up.
+    pub fn model_name(&self) -> &ModelName {
+        &self.ready.model_name
+    }
+
+    pub fn text_stream_names(&self) -> &[StreamName] {
+        &self.ready.text_stream_names
     }
 
     /// The ID of the request, for logs and support.

@@ -330,6 +330,11 @@ impl TtsStream {
         self.ready.frame_size
     }
 
+    /// The name of the model, as the server gives it once the request is set up.
+    pub fn model_name(&self) -> &ModelName {
+        &self.ready.model_name
+    }
+
     pub fn audio_stream_names(&self) -> &[StreamName] {
         &self.ready.audio_stream_names
     }
