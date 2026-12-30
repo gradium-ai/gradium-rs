@@ -1,16 +1,6 @@
 name: Integration
 
-# Runs the tests that call the live Gradium API. They authenticate with the GitHub
-# identity of the job (Workload Identity Federation), so no API key is stored.
-#
-# Not part of ci.yml: publish.yml calls it, for tags that Gradium does not trust.
-#
-# One-time setup:
-#   - Gradium Studio: trust this repository, for the subjects
-#     `repo:gradium-ai/gradium-rs:ref:refs/heads/main` and
-#     `repo:gradium-ai/gradium-rs:pull_request`, and the audience
-#     `https://api.gradium.ai`.
-#   - Repository variable GRADIUM_PROVIDER_UID: the ID of the provider.
+# Runs the tests that call the live Gradium API.
 
 on:
   pull_request:
