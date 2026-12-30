@@ -1,15 +1,13 @@
 //! Speech-to-text connections driven message by message.
 
-use super::{
-    ENDPOINT, FlushId, FlushRequest, Frames, SttReadyResponse, SttRequest, SttResponse, SttSetup,
-};
+use super::{ENDPOINT, FlushId, FlushRequest, SttRequest, SttResponse, SttSetup};
 use crate::Client;
 use crate::api::speech::websocket::{
     WebSocketReceiver, WebSocketSender, check_multiplexed, connect, next_of_request, wait_for_ready,
 };
 use crate::api::speech::{
-    AudioRequest, Base64Audio, ClientReqId, EndOfStreamRequest, Hertz, RequestId, Residency,
-    Samples, StreamName,
+    AudioRequest, Base64Audio, ClientReqId, EndOfStreamRequest, Frames, Hertz, Notice,
+    ReadyResponse, RequestId, Residency, Samples, StreamName,
 };
 use anyhow::Result;
 
@@ -27,7 +25,7 @@ fn audio_message(audio: Base64Audio, client_req_id: Option<ClientReqId>) -> SttR
 pub struct SttRealtime {
     sender: SttRealtimeSender,
     receiver: SttRealtimeReceiver,
-    ready: SttReadyResponse,
+    ready: ReadyResponse,
 }
 
 /// The sending half of a [`SttRealtime`].
@@ -96,8 +94,8 @@ impl SttRealtime {
         self.ready.frame_size
     }
 
-    /// The delay of the model.
-    pub fn delay_in_frames(&self) -> Frames {
+    /// The delay of the model, when the server tells.
+    pub fn delay_in_frames(&self) -> Option<Frames> {
         self.ready.delay_in_frames
     }
 
@@ -113,6 +111,11 @@ impl SttRealtime {
     /// The data residency the request got, when the server tells.
     pub fn residency(&self) -> Option<&Residency> {
         self.ready.residency.as_ref()
+    }
+
+    /// The session notices.
+    pub fn notices(&self) -> &[Notice] {
+        &self.ready.notices
     }
 }
 

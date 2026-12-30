@@ -1,5 +1,5 @@
 use gradium::api::{
-    ApiVoiceResponse, CreditsSummary, ExportedTag, SttResponse, TtsReadyResponse, TtsResponse,
+    ApiVoiceResponse, CreditsSummary, ExportedTag, ReadyResponse, SttResponse, TtsResponse,
 };
 use serde_json::{Value, json};
 
@@ -21,6 +21,7 @@ fn fields_the_server_may_leave_out_or_null_decode() {
         match serde_json::from_value(ready.clone()).unwrap() {
             SttResponse::Ready(ready) => {
                 assert!(ready.text_stream_names.is_empty() && ready.residency.is_none());
+                assert_eq!(ready.delay_in_frames, Some(10.0.into()));
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -107,7 +108,7 @@ fn a_response_is_built_like_a_request() {
         "request_id": "request", "audio_stream_names": ["speaker-1"]
     }))
     .unwrap();
-    let built = TtsReadyResponse::builder()
+    let built = ReadyResponse::builder()
         .model_name("default")
         .sample_rate(48000)
         .frame_size(3840)

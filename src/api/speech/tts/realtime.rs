@@ -1,14 +1,13 @@
 //! Text-to-speech connections driven message by message.
 
-use super::{
-    ENDPOINT, SpeakerIndex, TtsReadyResponse, TtsRequest, TtsResponse, TtsSetup, TtsTextRequest,
-};
+use super::{ENDPOINT, SpeakerIndex, TtsRequest, TtsResponse, TtsSetup, TtsTextRequest};
 use crate::Client;
 use crate::api::speech::websocket::{
     WebSocketReceiver, WebSocketSender, check_multiplexed, connect, next_of_request, wait_for_ready,
 };
 use crate::api::speech::{
-    ClientReqId, EndOfStreamRequest, Hertz, ModelExt, RequestId, Residency, Samples, StreamName,
+    ClientReqId, EndOfStreamRequest, Hertz, ModelExt, Notice, ReadyResponse, RequestId, Residency,
+    Samples, StreamName,
 };
 use anyhow::Result;
 
@@ -34,7 +33,7 @@ fn text_message(
 pub struct TtsRealtime {
     sender: TtsRealtimeSender,
     receiver: TtsRealtimeReceiver,
-    ready: TtsReadyResponse,
+    ready: ReadyResponse,
 }
 
 /// The sending half of a [`TtsRealtime`].
@@ -118,6 +117,11 @@ impl TtsRealtime {
     /// The data residency the request got, when the server tells.
     pub fn residency(&self) -> Option<&Residency> {
         self.ready.residency.as_ref()
+    }
+
+    /// The session notices.
+    pub fn notices(&self) -> &[Notice] {
+        &self.ready.notices
     }
 
     /// The model that the setup's `model_name` resolved to, when the server tells.

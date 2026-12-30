@@ -3,6 +3,7 @@
 //! A background task sends the input while the caller reads the output, so that the server
 //! can answer while it is still being fed.
 
+use super::ReadyResponse;
 use super::websocket::{
     self, Event, NORMAL_CLOSURE, ServerMessage, WebSocketReceiver, WebSocketSender, as_ready,
     log_server_message, server_error,
@@ -76,7 +77,7 @@ where
     pub async fn start(
         (sender, receiver): (WebSocketSender<S>, WebSocketReceiver<R>),
         requests: impl Stream<Item = Result<S>> + Send + 'static,
-    ) -> Result<(Self, R::Ready)> {
+    ) -> Result<(Self, ReadyResponse)> {
         let sender = Arc::new(Mutex::new(sender));
         let task = tokio::spawn(send_all(sender.clone(), requests));
         let input = Input::Sending(Sending(task));

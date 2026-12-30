@@ -6,8 +6,8 @@ pub use realtime::*;
 
 use super::{
     AudioInput, AudioRequest, ClientReqId, EndOfStreamRequest, EndOfStreamResponse, ErrorResponse,
-    Hertz, JsonEncoded, LogLevel, LogResponse, ModelName, RequestId, Residency, Samples, StreamId,
-    StreamName, TextWithTimestamps, joined,
+    Frames, Hertz, JsonEncoded, LogLevel, LogResponse, ModelName, Notice, ReadyResponse, RequestId,
+    Residency, Samples, StreamId, TextWithTimestamps, joined,
 };
 use crate::Client;
 use crate::api::speech::exchange::Exchange;
@@ -25,8 +25,6 @@ number! {
     #[derive(Eq)]
     FlushId(i64);
     StepIndex(u64);
-    /// A number of model frames, of 80 ms each.
-    Frames(f64);
     /// From 0 to 1.
     Probability(f64);
 }
@@ -66,44 +64,6 @@ pub struct SttSetup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[builder(into)]
     pub log_level: Option<LogLevel>,
-}
-
-/// Server response indicating the STT session is ready.
-#[derive(Debug, Clone, PartialEq, bon::Builder, serde::Serialize, serde::Deserialize)]
-pub struct SttReadyResponse {
-    /// The model name being used
-    #[builder(into)]
-    pub model_name: ModelName,
-    /// Audio sample rate in Hz (expected input rate)
-    #[builder(into)]
-    pub sample_rate: Hertz,
-    /// Audio frame size in samples (recommended chunk size)
-    #[builder(into)]
-    pub frame_size: Samples,
-    /// Delay in frames before transcription begins
-    #[builder(into)]
-    pub delay_in_frames: Frames,
-    /// Names of available text streams
-    #[serde(default, deserialize_with = "crate::api::null_as_default")]
-    #[builder(
-        default,
-        with = |names: impl IntoIterator<Item = impl Into<StreamName>>| {
-            names.into_iter().map(Into::into).collect()
-        }
-    )]
-    pub text_stream_names: Vec<StreamName>,
-    /// SttRequest ID for tracking this session
-    #[builder(into)]
-    pub request_id: RequestId,
-    /// Data residency the session got, such as `pinned; zone=eu`,
-    /// `best-effort; zone=us` or `none`, when the server tells
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[builder(into)]
-    pub residency: Option<Residency>,
-    /// Identifies the logical request on a multiplexed connection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[builder(into)]
-    pub client_req_id: Option<ClientReqId>,
 }
 
 /// Asks the server to transcribe the audio it has buffered.
@@ -208,7 +168,7 @@ pub struct SttFlushedResponse {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SttResponse {
     /// Session is ready for audio input
-    Ready(SttReadyResponse),
+    Ready(ReadyResponse),
     /// A server log line meant for the user, e.g. a setup warning
     Log(LogResponse),
     /// Voice activity detection update
@@ -230,9 +190,7 @@ pub enum SttResponse {
 }
 
 impl ServerMessage for SttResponse {
-    type Ready = SttReadyResponse;
-
-    fn event(&self) -> Event<'_, SttReadyResponse> {
+    fn event(&self) -> Event<'_> {
         match self {
             Self::Ready(ready) => Event::Ready(ready),
             Self::Log(log) => Event::Log(log),
@@ -266,7 +224,7 @@ impl ServerMessage for SttResponse {
 #[derive(Debug)]
 pub struct SttStream {
     exchange: Exchange<SttRequest, SttResponse>,
-    ready: SttReadyResponse,
+    ready: ReadyResponse,
     text_with_timestamps: Vec<TextWithTimestamps>,
 }
 
@@ -342,8 +300,8 @@ impl SttStream {
         self.ready.frame_size
     }
 
-    /// The delay of the model.
-    pub fn delay_in_frames(&self) -> Frames {
+    /// The delay of the model, when the server tells.
+    pub fn delay_in_frames(&self) -> Option<Frames> {
         self.ready.delay_in_frames
     }
 
@@ -355,6 +313,11 @@ impl SttStream {
     /// The data residency the request got, when the server tells.
     pub fn residency(&self) -> Option<&Residency> {
         self.ready.residency.as_ref()
+    }
+
+    /// The session notices.
+    pub fn notices(&self) -> &[Notice] {
+        &self.ready.notices
     }
 
     /// Reads the stream to its end.

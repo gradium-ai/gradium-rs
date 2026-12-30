@@ -1,13 +1,13 @@
 //! Speech-to-speech connections driven message by message.
 
-use super::{ENDPOINT, S2sReadyResponse, S2sRequest, S2sResponse, S2sSetup};
+use super::{ENDPOINT, S2sRequest, S2sResponse, S2sSetup};
 use crate::Client;
 use crate::api::speech::websocket::{
     WebSocketReceiver, WebSocketSender, check_multiplexed, connect, next_of_request, wait_for_ready,
 };
 use crate::api::speech::{
-    AudioRequest, Base64Audio, ClientReqId, EndOfStreamRequest, Hertz, ModelExt, RequestId,
-    Residency, Samples, StreamName,
+    AudioRequest, Base64Audio, ClientReqId, EndOfStreamRequest, Hertz, ModelExt, Notice,
+    ReadyResponse, RequestId, Residency, Samples, StreamName,
 };
 use anyhow::Result;
 
@@ -25,7 +25,7 @@ fn audio_message(audio: Base64Audio, client_req_id: Option<ClientReqId>) -> S2sR
 pub struct S2sRealtime {
     sender: S2sRealtimeSender,
     receiver: S2sRealtimeReceiver,
-    ready: S2sReadyResponse,
+    ready: ReadyResponse,
 }
 
 /// The sending half of a [`S2sRealtime`].
@@ -105,6 +105,11 @@ impl S2sRealtime {
     /// The data residency the request got, when the server tells.
     pub fn residency(&self) -> Option<&Residency> {
         self.ready.residency.as_ref()
+    }
+
+    /// The session notices.
+    pub fn notices(&self) -> &[Notice] {
+        &self.ready.notices
     }
 
     /// The model that the setup's `model_name` resolved to, when the server tells.

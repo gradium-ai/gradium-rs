@@ -9,8 +9,8 @@ pub use realtime::*;
 use super::{
     AudioChunk, AudioInput, AudioRequest, AudioResponse, ClientReqId, EndOfStreamRequest,
     EndOfStreamResponse, ErrorResponse, Hertz, JsonEncoded, LogLevel, LogResponse, ModelExt,
-    ModelName, RequestId, Residency, Samples, SpokenTextResponse, StreamName, TextWithTimestamps,
-    VoiceEmbedding, VoiceName, joined,
+    ModelName, Notice, ReadyResponse, RequestId, Residency, Samples, SpokenTextResponse,
+    TextWithTimestamps, VoiceEmbedding, VoiceName, joined,
 };
 use crate::Client;
 use crate::api::speech::exchange::Exchange;
@@ -83,60 +83,12 @@ pub(crate) enum S2sRequest {
     EndOfStream(EndOfStreamRequest),
 }
 
-/// Server response indicating the session is ready.
-#[derive(Debug, Clone, PartialEq, bon::Builder, serde::Serialize, serde::Deserialize)]
-pub struct S2sReadyResponse {
-    /// The model name being used
-    #[builder(into)]
-    pub model_name: ModelName,
-    /// The model that `model_name` resolved to, when the server tells
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[builder(into)]
-    pub model_ext: Option<ModelExt>,
-    /// Audio sample rate in Hz
-    #[builder(into)]
-    pub sample_rate: Hertz,
-    /// Audio frame size in samples
-    #[builder(into)]
-    pub frame_size: Samples,
-    /// Names of available audio streams
-    #[serde(default, deserialize_with = "crate::api::null_as_default")]
-    #[builder(
-        default,
-        with = |names: impl IntoIterator<Item = impl Into<StreamName>>| {
-            names.into_iter().map(Into::into).collect()
-        }
-    )]
-    pub audio_stream_names: Vec<StreamName>,
-    /// Names of available text streams
-    #[serde(default, deserialize_with = "crate::api::null_as_default")]
-    #[builder(
-        default,
-        with = |names: impl IntoIterator<Item = impl Into<StreamName>>| {
-            names.into_iter().map(Into::into).collect()
-        }
-    )]
-    pub text_stream_names: Vec<StreamName>,
-    /// Optional request ID for tracking
-    #[builder(into)]
-    pub request_id: RequestId,
-    /// Data residency the session got, such as `pinned; zone=eu`,
-    /// `best-effort; zone=us` or `none`, when the server tells
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[builder(into)]
-    pub residency: Option<Residency>,
-    /// Optional client request ID for multiplexing
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[builder(into)]
-    pub client_req_id: Option<ClientReqId>,
-}
-
 /// What the server sends.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum S2sResponse {
     /// The server accepted the setup.
-    Ready(S2sReadyResponse),
+    Ready(ReadyResponse),
     /// A server log line meant for the user, e.g. a setup warning
     Log(LogResponse),
     /// A chunk of the output audio.
@@ -153,9 +105,7 @@ pub enum S2sResponse {
 }
 
 impl ServerMessage for S2sResponse {
-    type Ready = S2sReadyResponse;
-
-    fn event(&self) -> Event<'_, S2sReadyResponse> {
+    fn event(&self) -> Event<'_> {
         match self {
             Self::Ready(ready) => Event::Ready(ready),
             Self::Log(log) => Event::Log(log),
@@ -192,7 +142,7 @@ impl ServerMessage for S2sResponse {
 #[derive(Debug)]
 pub struct S2sStream {
     exchange: Exchange<S2sRequest, S2sResponse>,
-    ready: S2sReadyResponse,
+    ready: ReadyResponse,
     text_with_timestamps: Vec<TextWithTimestamps>,
 }
 
@@ -264,6 +214,11 @@ impl S2sStream {
     /// The data residency the request got, when the server tells.
     pub fn residency(&self) -> Option<&Residency> {
         self.ready.residency.as_ref()
+    }
+
+    /// The session notices.
+    pub fn notices(&self) -> &[Notice] {
+        &self.ready.notices
     }
 
     /// The model that the setup's `model_name` resolved to, when the server tells.

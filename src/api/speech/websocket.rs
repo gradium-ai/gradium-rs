@@ -1,6 +1,6 @@
 //! WebSockets that carry JSON messages.
 
-use super::{ClientReqId, CloseCode, ErrorResponse, LogLevel, LogResponse};
+use super::{ClientReqId, CloseCode, ErrorResponse, LogLevel, LogResponse, Notice, ReadyResponse};
 use crate::Client;
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt, stream::SplitSink, stream::SplitStream};
@@ -19,8 +19,8 @@ pub(crate) const NORMAL_CLOSURE: CloseCode = CloseCode(1000);
 type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// What a server message is, whichever endpoint it comes from.
-pub(crate) enum Event<'a, Ready> {
-    Ready(&'a Ready),
+pub(crate) enum Event<'a> {
+    Ready(&'a ReadyResponse),
     Log(&'a LogResponse),
     Error(&'a ErrorResponse),
     EndOfStream,
@@ -29,10 +29,7 @@ pub(crate) enum Event<'a, Ready> {
 }
 
 pub(crate) trait ServerMessage: serde::de::DeserializeOwned + std::fmt::Debug {
-    /// The answer to the setup.
-    type Ready: Clone;
-
-    fn event(&self) -> Event<'_, Self::Ready>;
+    fn event(&self) -> Event<'_>;
 }
 
 /// The half of a WebSocket that sends messages of type `M`.
@@ -119,9 +116,17 @@ impl<M: ServerMessage> WebSocketReceiver<M> {
 
 fn decode<M: ServerMessage>(text: &str) -> Result<M> {
     let message: M = serde_json::from_str(text)?;
-    if matches!(message.event(), Event::Unknown) {
-        let value: serde_json::Value = serde_json::from_str(text)?;
-        tracing::warn!(message_type = value["type"].as_str(), "Unknown response type");
+    match message.event() {
+        Event::Unknown => {
+            let value: serde_json::Value = serde_json::from_str(text)?;
+            tracing::warn!(message_type = value["type"].as_str(), "Unknown response type");
+        }
+        Event::Ready(ready) => {
+            for Notice { code, message } in &ready.notices {
+                tracing::info!(code = code.as_str(), "server notice: {message}");
+            }
+        }
+        _ => {}
     }
     Ok(message)
 }
@@ -174,7 +179,7 @@ pub(crate) fn server_error(error: &ErrorResponse) -> anyhow::Error {
 }
 
 /// Looks for the answer to the setup in `message`. `None` means that it is still to come.
-pub(crate) fn as_ready<R: ServerMessage>(message: &R) -> Result<Option<R::Ready>> {
+pub(crate) fn as_ready<R: ServerMessage>(message: &R) -> Result<Option<ReadyResponse>> {
     match message.event() {
         Event::Ready(ready) => Ok(Some(ready.clone())),
         Event::Unknown => Ok(None),
@@ -192,7 +197,7 @@ pub(crate) fn as_ready<R: ServerMessage>(message: &R) -> Result<Option<R::Ready>
 /// Waits for the answer to the setup. The `log` messages before it go to `tracing`.
 pub(crate) async fn wait_for_ready<R: ServerMessage>(
     receiver: &mut WebSocketReceiver<R>,
-) -> Result<R::Ready> {
+) -> Result<ReadyResponse> {
     loop {
         let message = receiver.next_message().await?.context("connection closed by server")?;
         if let Some(ready) = as_ready(&message)? {

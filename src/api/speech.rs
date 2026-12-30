@@ -80,6 +80,8 @@ number! {
     Hertz(u32);
     /// A number of audio samples.
     Samples(u32);
+    /// A number of model frames, of 80 ms each.
+    Frames(f64);
     /// The index of an audio or text stream within a request.
     #[derive(Eq, Ord, Hash)]
     StreamId(u32);
@@ -96,6 +98,88 @@ coded! {
         Warning = "warning",
         Error = "error",
     }
+
+    /// The code of a session notice.
+    NoticeCode {
+        LowCredits = "low_credits",
+    }
+}
+
+/// A session notice.
+#[derive(Debug, Clone, PartialEq, bon::Builder, serde::Serialize, serde::Deserialize)]
+pub struct Notice {
+    #[builder(into)]
+    pub code: NoticeCode,
+    #[builder(into)]
+    pub message: String,
+}
+
+/// The answer to the setup of a speech request, on every endpoint.
+#[derive(Debug, Clone, PartialEq, bon::Builder, serde::Serialize, serde::Deserialize)]
+pub struct ReadyResponse {
+    /// The model name being used
+    #[builder(into)]
+    pub model_name: ModelName,
+    /// The model that `model_name` resolved to, when the server tells
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[builder(into)]
+    pub model_ext: Option<ModelExt>,
+    /// The sample rate of the output audio or, for speech-to-text, of the model
+    #[builder(into)]
+    pub sample_rate: Hertz,
+    /// Audio frame size in samples
+    #[builder(into)]
+    pub frame_size: Samples,
+    /// The delay of the model, for speech-to-text
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[builder(into)]
+    pub delay_in_frames: Option<Frames>,
+    /// Names of available audio streams
+    #[serde(
+        default,
+        deserialize_with = "crate::api::null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[builder(
+        default,
+        with = |names: impl IntoIterator<Item = impl Into<StreamName>>| {
+            names.into_iter().map(Into::into).collect()
+        }
+    )]
+    pub audio_stream_names: Vec<StreamName>,
+    /// Names of available text streams
+    #[serde(
+        default,
+        deserialize_with = "crate::api::null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[builder(
+        default,
+        with = |names: impl IntoIterator<Item = impl Into<StreamName>>| {
+            names.into_iter().map(Into::into).collect()
+        }
+    )]
+    pub text_stream_names: Vec<StreamName>,
+    /// The server's ID of the request
+    #[builder(into)]
+    pub request_id: RequestId,
+    /// Data residency the session got, such as `pinned; zone=eu`,
+    /// `best-effort; zone=us` or `none`, when the server tells
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[builder(into)]
+    pub residency: Option<Residency>,
+    /// Session notices
+    #[serde(
+        default,
+        deserialize_with = "crate::api::null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[builder(default, with = FromIterator::from_iter)]
+    pub notices: Vec<Notice>,
+    /// Identifies the request on a multiplexed connection
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[builder(into)]
+    pub client_req_id: Option<ClientReqId>,
 }
 
 impl Base64Audio {
