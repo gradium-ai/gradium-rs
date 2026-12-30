@@ -19,7 +19,7 @@ The default TLS backend is `native-tls`. To use Rustls instead:
 
 ```toml
 [dependencies]
-gradium = { version = "0.2", default-features = false, features = ["rustls"] }
+gradium = { version = "0.3.0", default-features = false, features = ["rustls"] }
 ```
 
 ## Authentication and configuration
@@ -45,11 +45,6 @@ Without a key, `from_env` uses the workload identity that `GRADIUM_PROVIDER_UID`
 `WorkloadIdentity` or a `TempToken`. On an existing client, use `with_api_key()`,
 `with_workload_identity()` or `with_temp_token()`. The keys and tokens hide their
 content from `Debug`, so they do not end up in logs by accident.
-
-> [!WARNING]
-> At the `TRACE` level, the WebSocket library logs its whole handshake, credentials
-> included. If you turn on `TRACE` for every crate, leave that part out, for example with
-> `RUST_LOG=trace,tungstenite::handshake=off`.
 
 ### Workload Identity Federation
 
@@ -448,14 +443,27 @@ written `Seconds(1.5)`.
 
 ## Errors
 
-Client methods return `anyhow::Result`. Connection failures, invalid responses
-and server error messages propagate as errors. The streams of `tts_stream()`,
-`stt_stream()` and `s2s_stream()` return `Ok(None)` once the output is complete, and an error
-if the connection closes before. On a realtime connection, `next_message()` returns
-`Ok(None)` when the server sends end-of-stream or closes the connection.
+Client methods fail with a `gradium::Error`: `Http` when the server refuses a request, with
+its status and the reason it gave; `Server` when it ends an accepted request with an error
+message; `Other` for the rest, such as a failed connection or an invalid response.
 
-When the server refuses an HTTP request, the error carries the reason it gave. Read the
-status with `error.downcast_ref::<reqwest::Error>()`.
+```rust
+use gradium::{Client, Error};
+
+# async fn example(client: Client) -> anyhow::Result<()> {
+match client.get_voice("voice-id").await {
+    Ok(voice) => println!("{}", voice.name),
+    Err(Error::Http { status, .. }) if status == 404 => println!("no such voice"),
+    Err(error) => return Err(error.into()),
+}
+# Ok(())
+# }
+```
+
+The streams of `tts_stream()`, `stt_stream()` and `s2s_stream()` return `Ok(None)` once the
+output is complete, and an error if the connection closes before. On a realtime connection,
+`next_message()` returns `Ok(None)` when the server sends end-of-stream or closes the
+connection.
 
 ## Runnable examples
 

@@ -23,7 +23,8 @@
 //! let send = async {
 //!     sender.send_text("Hello,").await?;
 //!     sender.send_text("world!").await?;
-//!     sender.send_eos().await
+//!     sender.send_eos().await?;
+//!     anyhow::Ok(())
 //! };
 //! let receive = async {
 //!     while let Some(message) = receiver.next_message().await? {
@@ -49,7 +50,7 @@ pub use s2s::*;
 pub use tts::*;
 
 use super::Seconds;
-use anyhow::Result;
+use crate::{Error, Result};
 use futures_util::{Stream, StreamExt, stream, stream::BoxStream};
 
 text! {
@@ -190,10 +191,10 @@ impl Base64Audio {
     }
 
     /// Fails if the content is not valid base64.
-    pub fn decode(&self) -> anyhow::Result<Vec<u8>> {
+    pub fn decode(&self) -> Result<Vec<u8>> {
         use base64::prelude::*;
 
-        Ok(BASE64_STANDARD.decode(&self.0)?)
+        BASE64_STANDARD.decode(&self.0).map_err(Error::other)
     }
 }
 
@@ -256,7 +257,7 @@ impl AudioResponse {
     /// # Errors
     ///
     /// Returns an error if the base64 decoding fails
-    pub fn raw_audio(&self) -> anyhow::Result<Vec<u8>> {
+    pub fn raw_audio(&self) -> Result<Vec<u8>> {
         self.audio.decode()
     }
 }
@@ -336,12 +337,12 @@ const CHUNK_SIZE: usize = 1920;
 /// let microphone = futures_util::stream::iter([vec![0u8; 3840], vec![0u8; 3840]]);
 /// let live = AudioInput::from_stream(microphone.map(Ok));
 /// ```
-pub struct AudioInput(BoxStream<'static, Result<Base64Audio>>);
+pub struct AudioInput(BoxStream<'static, anyhow::Result<Base64Audio>>);
 
 impl AudioInput {
     /// Takes the chunks of an audio as they come. An error ends the request with that error.
     pub fn from_stream<T: AsRef<[u8]>>(
-        chunks: impl Stream<Item = Result<T>> + Send + 'static,
+        chunks: impl Stream<Item = anyhow::Result<T>> + Send + 'static,
     ) -> Self {
         Self(chunks.map(|chunk| chunk.map(Base64Audio::encode)).boxed())
     }
@@ -353,7 +354,7 @@ impl AudioInput {
         client_req_id: Option<ClientReqId>,
         audio_request: fn(AudioRequest) -> S,
         end_request: fn(EndOfStreamRequest) -> S,
-    ) -> impl Stream<Item = Result<S>> + Send {
+    ) -> impl Stream<Item = anyhow::Result<S>> + Send {
         let end = end_request(
             EndOfStreamRequest::builder().maybe_client_req_id(client_req_id.clone()).build(),
         );
@@ -405,7 +406,7 @@ impl std::fmt::Debug for AudioInput {
     }
 }
 
-fn one<T: Send>(item: T) -> impl Stream<Item = Result<T>> + Send {
+fn one<T: Send>(item: T) -> impl Stream<Item = anyhow::Result<T>> + Send {
     stream::iter([Ok(item)])
 }
 
@@ -440,7 +441,7 @@ pub struct TextWithTimestamps {
 }
 
 impl TryFrom<AudioResponse> for AudioChunk {
-    type Error = anyhow::Error;
+    type Error = Error;
 
     fn try_from(message: AudioResponse) -> Result<Self> {
         Ok(Self {

@@ -12,7 +12,7 @@
 
 use anyhow::{Context, Result};
 use gradium::{
-    ApiKey, Client, Credentials,
+    ApiKey, Client, Credentials, Error,
     api::{
         AudioFile, AudioFormat, AudioInput, Credits, FlushId, GetVoicesQuery, Hertz, LanguageCode,
         PronunciationDictionaryCreate, PronunciationDictionaryResponse,
@@ -40,7 +40,7 @@ fn client() -> Result<Client> {
             CREDENTIALS.get_or_init(|| credentials).clone()
         }
     };
-    Client::from_env(None, Some(credentials))
+    Ok(Client::from_env(None, Some(credentials))?)
 }
 
 /// A WAV recording of `SENTENCE`, generated once for the whole run.
@@ -63,8 +63,11 @@ fn assert_has_words(text: &str, expected: &[&str]) {
     assert!(expected.iter().all(|word| words.contains(*word)), "{expected:?} not in {text:?}");
 }
 
-fn http_status(error: &anyhow::Error) -> Option<u16> {
-    Some(error.downcast_ref::<reqwest::Error>()?.status()?.as_u16())
+fn http_status(error: &Error) -> Option<u16> {
+    match error {
+        Error::Http { status, .. } => Some(status.as_u16()),
+        _ => None,
+    }
 }
 
 fn english_wav() -> SttSetup {

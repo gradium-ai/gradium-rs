@@ -8,8 +8,8 @@ pub use workload_identity::{
     WorkloadIdentity,
 };
 
+use crate::Result;
 use crate::api::TempToken;
-use anyhow::{Context, Result};
 
 secret! {
     /// A Gradium API key.
@@ -66,10 +66,12 @@ impl Credentials {
         if let Some(api_key) = env("GRADIUM_API_KEY") {
             return Ok(ApiKey::from(api_key).into());
         }
-        let identity = WorkloadIdentity::from_env()?.context(
-            "no credentials: pass some, or set GRADIUM_API_KEY (or GRADIUM_PROVIDER_UID for a \
-             workload identity)",
-        )?;
+        let Some(identity) = WorkloadIdentity::from_env()? else {
+            bail!(
+                "no credentials: pass some, or set GRADIUM_API_KEY (or GRADIUM_PROVIDER_UID for \
+                 a workload identity)"
+            );
+        };
         Ok(identity.into())
     }
 }

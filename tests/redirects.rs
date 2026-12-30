@@ -8,7 +8,7 @@ use tokio::{io::AsyncWriteExt, net::TcpListener};
 mod common;
 use common::{credits, read, serve};
 
-fn client(base_url: &str) -> anyhow::Result<Client> {
+fn client(base_url: &str) -> gradium::Result<Client> {
     Client::from_location(ApiKey::from("key"), Location::Default).with_base_url(base_url)
 }
 

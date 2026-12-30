@@ -2,8 +2,8 @@
 
 use super::{AudioFile, AudioFormat, Filename, LanguageCode, Seconds, VoiceId};
 use crate::Client;
+use crate::Result;
 use crate::client::path_segment;
-use anyhow::Result;
 use reqwest::Method;
 
 text! {
@@ -11,6 +11,8 @@ text! {
     Locale;
     /// `male`, `female` or `neutral`.
     Gender;
+    /// How old a voice sounds.
+    Age;
     /// What a voice is made for, such as `Customer Service` or `Narration`.
     UseCase;
     /// What a voice is approved for: `telephony` or `on-device`.
@@ -24,6 +26,8 @@ number! {
     Similarity(f64);
     /// The display order in the catalog, lowest first.
     Rank(f64);
+    /// The ID of a preview of a voice.
+    PreviewId(i64);
 }
 
 /// A voice to clone from an audio sample.
@@ -143,6 +147,19 @@ pub struct ExportedTag {
     pub value: TagValue,
 }
 
+/// A recorded example of a voice. Get its audio with
+/// [`Client::voice_preview_audio`](crate::Client::voice_preview_audio).
+#[derive(Debug, Clone, PartialEq, bon::Builder, serde::Serialize, serde::Deserialize)]
+pub struct PreviewSample {
+    #[builder(into)]
+    pub id: PreviewId,
+    /// What the voice says.
+    #[serde(default)]
+    #[builder(into)]
+    pub text: Option<String>,
+    pub is_default: bool,
+}
+
 /// A catalog voice, or one of your organization's own.
 #[derive(Debug, Clone, PartialEq, bon::Builder, serde::Serialize, serde::Deserialize)]
 pub struct ApiVoiceResponse {
@@ -166,6 +183,15 @@ pub struct ApiVoiceResponse {
     #[serde(default)]
     #[builder(into)]
     pub language: Option<LanguageCode>,
+    #[serde(default)]
+    #[builder(into)]
+    pub locale: Option<Locale>,
+    #[serde(default)]
+    #[builder(into)]
+    pub gender: Option<Gender>,
+    #[serde(default)]
+    #[builder(into)]
+    pub age: Option<Age>,
     /// Catalog display order, lowest first. `None` for custom voices.
     #[serde(default)]
     #[builder(into)]
@@ -173,6 +199,10 @@ pub struct ApiVoiceResponse {
     #[serde(default, deserialize_with = "crate::api::null_as_default")]
     #[builder(default, with = FromIterator::from_iter)]
     pub tags: Vec<ExportedTag>,
+    /// The default one first.
+    #[serde(default, deserialize_with = "crate::api::null_as_default")]
+    #[builder(default, with = FromIterator::from_iter)]
+    pub preview_samples: Vec<PreviewSample>,
 }
 
 /// A voice and how close it sounds to the one searched for.
@@ -269,14 +299,24 @@ impl Client {
                 tracing::warn!(%voice_id, "The voice is created, but not ready: {reason}");
                 Ok(voice_id)
             }
-            (None, Some(reason)) => anyhow::bail!("the server did not create the voice: {reason}"),
-            (None, None) => anyhow::bail!("the server did not create the voice"),
+            (None, Some(reason)) => bail!("the server did not create the voice: {reason}"),
+            (None, None) => bail!("the server did not create the voice"),
         }
     }
 
     /// Gets a voice of your organization or of the catalog.
     pub async fn get_voice(&self, voice_id: impl Into<VoiceId>) -> Result<ApiVoiceResponse> {
         self.get(&voice_endpoint(&voice_id.into())?, &()).await
+    }
+
+    /// Gets the audio of one of a voice's `preview_samples`, as Opus in an Ogg container.
+    pub async fn voice_preview_audio(
+        &self,
+        voice_id: impl Into<VoiceId>,
+        preview_id: impl Into<PreviewId>,
+    ) -> Result<Vec<u8>> {
+        let (voice, preview_id) = (voice_endpoint(&voice_id.into())?, preview_id.into());
+        self.get_bytes(&format!("{voice}/previews/{preview_id}/audio")).await
     }
 
     /// Changes the properties of one of your organization's voices, and returns the voice.

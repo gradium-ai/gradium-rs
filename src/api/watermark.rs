@@ -2,7 +2,7 @@
 
 use super::{AudioFile, Seconds};
 use crate::Client;
-use anyhow::Result;
+use crate::Result;
 
 number! {
     /// From 0 to 1. Not a calibrated probability.

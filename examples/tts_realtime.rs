@@ -30,7 +30,8 @@ async fn main() -> Result<()> {
         for word in args.text.split_whitespace() {
             sender.send_text(word).await?;
         }
-        sender.send_eos().await
+        sender.send_eos().await?;
+        anyhow::Ok(())
     };
     let receive = async {
         let mut out_file = tokio::fs::File::create(&args.out_file).await?;

@@ -2,6 +2,7 @@
 
 use super::{ENDPOINT, SpeakerIndex, TtsRequest, TtsResponse, TtsSetup, TtsTextRequest};
 use crate::Client;
+use crate::Result;
 use crate::api::speech::websocket::{
     WebSocketReceiver, WebSocketSender, check_multiplexed, connect, next_of_request, wait_for_ready,
 };
@@ -9,7 +10,6 @@ use crate::api::speech::{
     ClientReqId, EndOfStreamRequest, Hertz, ModelExt, Notice, ReadyResponse, RequestId, Residency,
     Samples, StreamName,
 };
-use anyhow::Result;
 
 fn text_message(
     text: impl Into<String>,

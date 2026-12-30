@@ -1,7 +1,9 @@
 //! `/speech/tts`: text to speech.
 
+mod post;
 mod realtime;
 
+pub use post::*;
 pub use realtime::*;
 
 use super::{
@@ -11,10 +13,10 @@ use super::{
     VoiceEmbedding, VoiceName, one,
 };
 use crate::Client;
+use crate::Result;
 use crate::api::speech::exchange::Exchange;
 use crate::api::speech::websocket::{Event, ServerMessage, connect};
 use crate::api::{AudioFormat, PronunciationId, Seconds, VoiceId};
-use anyhow::Result;
 use futures_util::{Stream, StreamExt, stream, stream::BoxStream};
 use std::collections::BTreeMap;
 
@@ -193,17 +195,20 @@ impl ServerMessage for TtsResponse {
 /// let answer = futures_util::stream::iter(["Hello,", "world!"]);
 /// let live = TextInput::from_stream(answer.map(Ok));
 /// ```
-pub struct TextInput(BoxStream<'static, Result<String>>);
+pub struct TextInput(BoxStream<'static, anyhow::Result<String>>);
 
 impl TextInput {
     /// Takes the pieces of a text as they come. An error ends the request with that error.
     pub fn from_stream<T: Into<String>>(
-        pieces: impl Stream<Item = Result<T>> + Send + 'static,
+        pieces: impl Stream<Item = anyhow::Result<T>> + Send + 'static,
     ) -> Self {
         Self(pieces.map(|piece| piece.map(Into::into)).boxed())
     }
 
-    fn into_requests(self, setup: TtsSetup) -> impl Stream<Item = Result<TtsRequest>> + Send {
+    fn into_requests(
+        self,
+        setup: TtsSetup,
+    ) -> impl Stream<Item = anyhow::Result<TtsRequest>> + Send {
         let client_req_id = setup.client_req_id.clone();
         let end = TtsRequest::EndOfStream(
             EndOfStreamRequest::builder().maybe_client_req_id(client_req_id.clone()).build(),

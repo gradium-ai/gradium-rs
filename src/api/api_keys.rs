@@ -2,7 +2,7 @@
 
 use super::IsoDateTime;
 use crate::Client;
-use anyhow::Result;
+use crate::Result;
 
 secret! {
     /// A token that opens a single WebSocket, within seconds of its creation.

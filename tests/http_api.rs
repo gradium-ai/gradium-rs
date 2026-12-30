@@ -1,12 +1,15 @@
 use gradium::{
-    ApiKey, Client, Location,
+    ApiKey, Client, Error, Location,
     api::{
         AudioFile, CreateVoiceBody, Credits, ExportedTag, GetVoicesQuery, ListPronunciationsQuery,
+        ListVoiceEmbeddingsQuery, PodcastScriptRequest, PodcastSource,
         PronunciationDictionaryCreate, PronunciationDictionaryUpdate, PronunciationRuleCreate,
-        Rank, VoiceUpdate,
+        Rank, TtsPostRequest, TtsResponse, VoiceGenerationRequest, VoiceUpdate,
     },
 };
 use serde_json::json;
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 mod common;
 use common::Server;
@@ -141,13 +144,40 @@ async fn http_errors_carry_the_reason_and_the_status() -> anyhow::Result<()> {
     ] {
         let (client, server) = serve_once("404 Not Found", body).await?;
         let error = client.credits().await.unwrap_err();
-        if let Some(reason) = reason {
-            assert_eq!(error.to_string(), format!("error from server 404 Not Found: {reason}"));
-        }
-        let status = error.downcast_ref::<reqwest::Error>().and_then(|error| error.status());
-        assert_eq!(status, Some(reqwest::StatusCode::NOT_FOUND));
+        let message = match reason {
+            Some(reason) => format!("error from server 404 Not Found: {reason}"),
+            None => "error from server 404 Not Found".to_string(),
+        };
+        assert_eq!(error.to_string(), message);
+        let Error::Http { status, detail } = error else { panic!("{error:?}") };
+        assert_eq!((status.as_u16(), detail.as_deref()), (404, reason));
         server.await??;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_websocket_is_an_http_error() -> anyhow::Result<()> {
+    let body = json!({"detail": "No such key."}).to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}/api", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await?;
+        common::read(&mut socket).await?;
+        let head = format!("HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\n\r\n", body.len());
+        // The body comes after the head, in several pieces.
+        for piece in [head.as_str(), &body[..5], &body[5..]] {
+            socket.write_all(piece.as_bytes()).await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    });
+    let client = Client::from_location(ApiKey::from("test-key"), Location::Default)
+        .with_base_url(&base_url)?;
+    let error = client.tts_multiplex().await.unwrap_err();
+    let Error::Http { status, detail } = error else { panic!("{error:?}") };
+    assert_eq!((status.as_u16(), detail.as_deref()), (401, Some("No such key.")));
+    server.await??;
     Ok(())
 }
 
@@ -342,5 +372,144 @@ async fn a_pronunciation_is_read_changed_and_deleted_by_id() -> anyhow::Result<(
     let (client, server) = serve_once("204 No Content", String::new()).await?;
     client.delete_pronunciation("a/b").await?;
     assert_eq!(request_line(&server.await??), "DELETE /api/pronunciations/a%2Fb HTTP/1.1");
+    Ok(())
+}
+
+/// A body with one JSON document per line.
+fn lines(messages: &[serde_json::Value]) -> String {
+    messages.iter().map(|message| format!("{message}\n")).collect()
+}
+
+#[tokio::test]
+async fn voices_have_previews_to_listen_to() -> anyhow::Result<()> {
+    let mut voice = voice();
+    voice["locale"] = json!("en-us");
+    voice["preview_samples"] = json!([{"id": 7, "text": null, "is_default": true}]);
+    let (client, server) = serve_once("200 OK", voice.to_string()).await?;
+    let voice = client.get_voice("voice-1").await?;
+    assert_eq!(voice.locale, Some("en-us".into()));
+    assert_eq!(voice.gender, None);
+    server.await??;
+
+    let (client, server) = serve_once("200 OK", "OggS".to_string()).await?;
+    let audio = client.voice_preview_audio(voice.uid, voice.preview_samples[0].id).await?;
+    assert_eq!(audio, b"OggS");
+    assert_eq!(request_line(&server.await??), "GET /api/voices/voice-1/previews/7/audio HTTP/1.1");
+    Ok(())
+}
+
+#[tokio::test]
+async fn tts_post_streams_the_messages_of_the_response() -> anyhow::Result<()> {
+    let body = lines(&[
+        json!({"type": "text", "text": "Hé", "start_s": 0.0, "stop_s": 0.5}),
+        json!({"type": "log", "level": "info", "message": "for tracing"}),
+        json!({"type": "end_of_stream"}),
+    ]);
+    // Blank lines are no messages.
+    let (client, server) = serve_once("200 OK", format!("\n{body}")).await?;
+    let request = TtsPostRequest::builder()
+        .text("Hé")
+        .voice_id("voice-1")
+        .json_config(&json!({"speed": 1}))
+        .build();
+    let mut stream = client.tts_post(&request).await?;
+    let Some(TtsResponse::Text(text)) = stream.next_message().await? else {
+        panic!("the text comes first");
+    };
+    assert_eq!(text.text, "Hé");
+    assert_eq!(stream.next_message().await?, None);
+    assert_eq!(stream.next_message().await?, None);
+
+    let request = server.await??;
+    assert_eq!(request_line(&request), "POST /api/speech/tts HTTP/1.1");
+    let body = json!({"text": "Hé", "voice_id": "voice-1", "json_config": "{\"speed\":1}"});
+    assert_eq!(json_body(&request), body);
+    Ok(())
+}
+
+#[tokio::test]
+async fn tts_post_fails_unless_the_output_is_complete() -> anyhow::Result<()> {
+    for (messages, reason) in [
+        (vec![], "stopped before the end"),
+        (vec![json!({"type": "error", "message": "no", "code": 1011})], "server 1011: no"),
+    ] {
+        let (client, server) = serve_once("200 OK", lines(&messages)).await?;
+        let request = TtsPostRequest::builder().text("Hello").voice_id("voice-1").build();
+        let mut stream = client.tts_post(&request).await?;
+        let error = stream.next_message().await.expect_err("the output is cut short");
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(matches!(error, Error::Server { .. }), !messages.is_empty(), "{error:?}");
+        assert_eq!(stream.next_message().await?, None);
+        server.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn voices_are_generated_then_polled() -> anyhow::Result<()> {
+    let candidate = |ready| {
+        json!({"embeddings": [{"embedding_id": "vox_emb_1", "ready": ready, "expires_at": null}]})
+            .to_string()
+    };
+    let (client, server) = serve_once("201 Created", candidate(false)).await?;
+    let request =
+        VoiceGenerationRequest::builder().prompt("Calm").language("en").n_samples(3).build();
+    let candidates = client.generate_voice(&request).await?;
+    assert!(!candidates[0].ready);
+    let request = server.await??;
+    assert_eq!(request_line(&request), "POST /api/voice-generator/generate HTTP/1.1");
+    assert_eq!(json_body(&request), json!({"prompt": "Calm", "language": "en", "n_samples": 3}));
+
+    let (client, server) = serve_once("200 OK", candidate(true)).await?;
+    let query = ListVoiceEmbeddingsQuery::builder()
+        .embedding_id(&candidates[0].embedding_id)
+        .skip(0)
+        .limit(1)
+        .build();
+    assert!(client.list_voice_embeddings(&query).await?[0].ready);
+    assert_eq!(
+        request_line(&server.await??),
+        "GET /api/voice-generator/embeddings?embedding_id=vox_emb_1&limit=1&skip=0 HTTP/1.1"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn podcast_script_streams_the_lines() -> anyhow::Result<()> {
+    let line = json!({"type": "line", "index": 0, "speaker_id": 2, "text": "Hi"});
+    let progress = json!({"type": "progress", "stage": "writing"});
+    let done = json!({"type": "done", "lines": 1, "words": 1});
+    let error = json!({"type": "error", "message": "no"});
+    for (last, reason) in [
+        (Some(done), None),
+        (Some(error), Some("error from server: no")),
+        (None, Some("stopped before the end")),
+    ] {
+        let messages: Vec<_> = [progress.clone(), line.clone()].into_iter().chain(last).collect();
+        let (client, server) = serve_once("200 OK", lines(&messages)).await?;
+        let source = PodcastSource::builder().filename("notes.txt").content(b"notes".to_vec());
+        let request = PodcastScriptRequest::builder()
+            .voices(["first", "second", "third"])
+            .file(source.build())
+            .instructions("Short")
+            .build();
+        let mut script = client.podcast_script(request).await?;
+        let line = script.next_line().await?.expect("a line");
+        assert_eq!((line.speaker_id.0, line.text.as_str()), (2, "Hi"));
+        match (script.next_line().await, reason) {
+            (Ok(None), None) => {}
+            (Err(error), Some(reason)) => assert!(error.to_string().contains(reason), "{error}"),
+            (end, _) => panic!("unexpected end: {end:?}"),
+        }
+        assert_eq!(script.next_line().await?, None);
+
+        let request = server.await??;
+        assert_eq!(request_line(&request), "POST /api/podcasts/script HTTP/1.1");
+        let voices = |id| request.find(&format!("name=\"voices\"\r\n\r\n{id}\r\n"));
+        assert!(voices("first").is_some() && voices("first") < voices("second"));
+        assert!(voices("second") < voices("third"));
+        assert!(request.contains("name=\"file\"; filename=\"notes.txt\""));
+        assert!(request.contains("name=\"instructions\"\r\n\r\nShort\r\n"));
+    }
     Ok(())
 }
