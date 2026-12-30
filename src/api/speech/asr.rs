@@ -10,10 +10,10 @@ use super::{
     Residency, Samples, StreamId, StreamName, TextWithTimestamps, joined,
 };
 use crate::Client;
+use crate::Result;
 use crate::api::speech::exchange::Exchange;
 use crate::api::speech::websocket::{Event, ServerMessage, connect};
 use crate::api::{AudioFormat, Seconds};
-use anyhow::Result;
 
 text! {
     /// The ID of a stored keyword boost set.

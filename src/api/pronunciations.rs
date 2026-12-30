@@ -2,8 +2,8 @@
 
 use super::{IsoDateTime, LanguageCode, PronunciationId};
 use crate::Client;
+use crate::Result;
 use crate::client::path_segment;
-use anyhow::Result;
 use reqwest::Method;
 
 text! {

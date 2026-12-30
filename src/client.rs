@@ -1,12 +1,15 @@
 //! The client to use the Gradium API with.
 
+mod json_lines;
 mod transport;
 
-pub(crate) use transport::path_segment;
+pub(crate) use json_lines::JsonLines;
+pub(crate) use transport::{WebSocket, path_segment};
 
+use crate::Result;
 use crate::api::TempToken;
 use crate::auth::{ApiKey, Credentials, WorkloadIdentity, env};
-use anyhow::{Context, Result};
+use anyhow::Context;
 
 secret! {
     /// The value of an additional HTTP header.
@@ -196,7 +199,7 @@ impl Client {
         self.use_https = match url.scheme() {
             "https" => true,
             "http" => false,
-            _ => anyhow::bail!("{base_url:?} is neither http nor https"),
+            _ => bail!("{base_url:?} is neither http nor https"),
         };
         self.path = url.path().trim_matches('/').into();
         Ok(self)

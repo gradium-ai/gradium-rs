@@ -8,7 +8,8 @@ use super::websocket::{
     self, Event, ServerMessage, WebSocketReceiver, WebSocketSender, as_ready, log_server_message,
     server_error,
 };
-use anyhow::{Context, Result};
+use crate::{Error, Result};
+use anyhow::Context;
 use futures_util::{Stream, StreamExt};
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -53,7 +54,7 @@ impl Input {
         match outcome.context("the task that sends the input failed")? {
             Ok(()) => Ok(Self::Sent),
             Err(SendError::Connection(error)) => Ok(Self::Refused(error)),
-            Err(SendError::Input(error)) => Err(error.context("cannot read the input")),
+            Err(SendError::Input(error)) => Err(error.context("cannot read the input").into()),
         }
     }
 }
@@ -76,7 +77,7 @@ where
     /// Starts to send `requests`, the setup first, and waits for the answer to the setup.
     pub async fn start(
         (sender, receiver): (WebSocketSender<S>, WebSocketReceiver<R>),
-        requests: impl Stream<Item = Result<S>> + Send + 'static,
+        requests: impl Stream<Item = anyhow::Result<S>> + Send + 'static,
     ) -> Result<(Self, ReadyResponse)> {
         let sender = Arc::new(Mutex::new(sender));
         let task = tokio::spawn(send_all(sender.clone(), requests));
@@ -164,7 +165,7 @@ where
         Ok(matches!(self.input, Input::Sent))
     }
 
-    fn closed_early(&mut self) -> anyhow::Error {
+    fn closed_early(&mut self) -> Error {
         let reason = match self.receiver.close_code() {
             Some(code) => format!("connection closed by server before the end, with code {code}"),
             None => "connection closed by server before the end".to_string(),
@@ -172,16 +173,17 @@ where
         self.cut_short(reason)
     }
 
-    fn ended_early(&mut self) -> anyhow::Error {
+    fn ended_early(&mut self) -> Error {
         self.cut_short("the server ended the output before it got the whole input".to_string())
     }
 
     /// An error for `reason`, with why the connection refused the input if it did.
-    fn cut_short(&mut self, reason: String) -> anyhow::Error {
-        match std::mem::replace(&mut self.input, Input::Sent) {
+    fn cut_short(&mut self, reason: String) -> Error {
+        let error = match std::mem::replace(&mut self.input, Input::Sent) {
             Input::Refused(error) => error.context(reason),
             Input::Sending(_) | Input::Sent => anyhow::anyhow!(reason),
-        }
+        };
+        Error::Other(error)
     }
 
     /// Reads no more, and stops sending.
@@ -193,12 +195,17 @@ where
 
 async fn send_all<S: serde::Serialize>(
     sender: Arc<Mutex<WebSocketSender<S>>>,
-    requests: impl Stream<Item = Result<S>>,
+    requests: impl Stream<Item = anyhow::Result<S>>,
 ) -> Result<(), SendError> {
     let mut requests = std::pin::pin!(requests);
     while let Some(request) = requests.next().await {
         let request = request.map_err(SendError::Input)?;
-        sender.lock().await.send(&request).await.map_err(SendError::Connection)?;
+        sender
+            .lock()
+            .await
+            .send(&request)
+            .await
+            .map_err(|error| SendError::Connection(error.into()))?;
     }
     Ok(())
 }

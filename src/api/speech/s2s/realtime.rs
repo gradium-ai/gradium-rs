@@ -2,6 +2,7 @@
 
 use super::{ENDPOINT, S2sRequest, S2sResponse, S2sSetup};
 use crate::Client;
+use crate::Result;
 use crate::api::speech::websocket::{
     WebSocketReceiver, WebSocketSender, check_multiplexed, connect, next_of_request, wait_for_ready,
 };
@@ -9,7 +10,6 @@ use crate::api::speech::{
     AudioRequest, Base64Audio, ClientReqId, EndOfStreamRequest, Hertz, ModelExt, Notice,
     ReadyResponse, RequestId, Residency, Samples, StreamName,
 };
-use anyhow::Result;
 
 fn audio_message(audio: Base64Audio, client_req_id: Option<ClientReqId>) -> S2sRequest {
     S2sRequest::Audio(

@@ -54,7 +54,7 @@ fn identity() -> WorkloadIdentity {
     })
 }
 
-fn client_of(base_url: &str) -> anyhow::Result<Client> {
+fn client_of(base_url: &str) -> gradium::Result<Client> {
     Client::from_location(identity(), Location::Default).with_base_url(base_url)
 }
 

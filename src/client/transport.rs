@@ -1,17 +1,24 @@
 //! How the client sends its requests, over HTTP and WebSockets.
 
-use super::{Client, USER_AGENT};
+use super::{Client, JsonLines, USER_AGENT};
 use crate::auth::Credentials;
-use anyhow::Result;
+use crate::{Error, Result};
 use reqwest::{
-    Method, RequestBuilder,
+    Method, RequestBuilder, StatusCode, Upgraded,
     header::{self, HeaderMap},
     multipart::Form,
     redirect,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::net::TcpStream;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::client::IntoClientRequest};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{
+        handshake::{client::generate_key, derive_accept_key},
+        protocol::Role,
+    },
+};
+
+pub(crate) type WebSocket = WebSocketStream<Upgraded>;
 
 const MAX_REDIRECTS: usize = 10;
 
@@ -34,25 +41,34 @@ pub(super) fn http_client() -> reqwest::Client {
             attempt.follow()
         }
     });
-    reqwest::Client::builder().redirect(policy).build().expect("cannot create the HTTP client")
+    // A WebSocket cannot be opened on an HTTP/2 connection.
+    reqwest::Client::builder()
+        .http1_only()
+        .redirect(policy)
+        .build()
+        .expect("cannot create the HTTP client")
 }
 
 impl Client {
-    fn url(&self, scheme: &str, endpoint: &str) -> String {
+    fn url(&self, endpoint: &str) -> String {
         let tls = if self.use_https { "s" } else { "" };
         let separator = if self.path.as_str().is_empty() { "" } else { "/" };
-        format!("{scheme}{tls}://{}/{}{separator}{endpoint}", self.server_addr, self.path)
+        format!("http{tls}://{}/{}{separator}{endpoint}", self.server_addr, self.path)
+    }
+
+    fn http_url(&self, endpoint: &str) -> Result<url::Url> {
+        url::Url::parse(&self.url(endpoint)).map_err(Error::other)
     }
 
     /// The headers of every request: the credentials, the user agent, the source and the
     /// additional ones.
-    async fn headers(&self) -> Result<HeaderMap> {
+    async fn headers(&self) -> anyhow::Result<HeaderMap> {
         let credentials = match &self.credentials {
             Credentials::ApiKey(key) => {
                 Some((header::HeaderName::from_static("x-api-key"), key.as_str().to_string()))
             }
             Credentials::WorkloadIdentity(identity) => {
-                let token = identity.access_token(&self.url("http", "oauth/token")).await?;
+                let token = identity.access_token(&self.url("oauth/token")).await?;
                 Some((header::AUTHORIZATION, format!("Bearer {}", token.as_str())))
             }
             // It goes in the URL: see `open_websocket`.
@@ -76,19 +92,35 @@ impl Client {
     }
 
     /// Opens a WebSocket on an endpoint.
-    pub(crate) async fn open_websocket(
-        &self,
-        endpoint: &str,
-    ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>> {
-        let mut url = url::Url::parse(&self.url("ws", endpoint))?;
+    ///
+    /// `reqwest` sends the handshake, not `tungstenite`: when the server refuses it, the
+    /// latter closes the connection without waiting for the whole reason.
+    pub(crate) async fn open_websocket(&self, endpoint: &str) -> Result<WebSocket> {
+        let mut url = self.http_url(endpoint)?;
         if let Credentials::TempToken(token) = &self.credentials {
             url.query_pairs_mut().append_pair("token", token.as_str());
         }
-        let mut request = url.as_str().into_client_request()?;
-        request.headers_mut().extend(self.headers().await?);
-        let (socket, _response) =
-            tokio_tungstenite::connect_async_with_config(request, None, true).await?;
-        Ok(socket)
+        let key = generate_key();
+        let request = self
+            .http
+            .get(url)
+            .headers(self.headers().await?)
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(header::SEC_WEBSOCKET_KEY, &key);
+        // The URL may hold a token, which must not show in an error.
+        let response = request.send().await.map_err(|error| Error::other(error.without_url()))?;
+        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+            return Err(refusal(response).await);
+        }
+        let accepted_key = response.headers().get(header::SEC_WEBSOCKET_ACCEPT);
+        if accepted_key.is_none_or(|accepted| *accepted != derive_accept_key(key.as_bytes())) {
+            bail!("the server did not accept the WebSocket handshake");
+        }
+        let connection =
+            response.upgrade().await.map_err(|error| Error::other(error.without_url()))?;
+        Ok(WebSocketStream::from_raw_socket(connection, Role::Client, None).await)
     }
 
     pub(crate) async fn get<T: DeserializeOwned>(
@@ -96,9 +128,15 @@ impl Client {
         endpoint: &str,
         query: &impl Serialize,
     ) -> Result<T> {
-        let mut url = url::Url::parse(&self.url("http", endpoint))?;
+        let mut url = self.http_url(endpoint)?;
         add_query(&mut url, query)?;
         send(self.request(Method::GET, url).await?).await
+    }
+
+    pub(crate) async fn get_bytes(&self, endpoint: &str) -> Result<Vec<u8>> {
+        let url = self.http_url(endpoint)?;
+        let response = accepted(self.request(Method::GET, url).await?).await?;
+        Ok(response.bytes().await.map_err(Error::other)?.into())
     }
 
     pub(crate) async fn post_form<T: DeserializeOwned>(
@@ -106,8 +144,28 @@ impl Client {
         endpoint: &str,
         form: Form,
     ) -> Result<T> {
-        let url = url::Url::parse(&self.url("http", endpoint))?;
+        let url = self.http_url(endpoint)?;
         send(self.request(Method::POST, url).await?.multipart(form)).await
+    }
+
+    pub(crate) async fn post_form_for_lines(
+        &self,
+        endpoint: &str,
+        form: Form,
+    ) -> Result<JsonLines> {
+        let url = self.http_url(endpoint)?;
+        let request = self.request(Method::POST, url).await?.multipart(form);
+        Ok(JsonLines::new(accepted(request).await?))
+    }
+
+    pub(crate) async fn post_json_for_lines(
+        &self,
+        endpoint: &str,
+        body: &impl Serialize,
+    ) -> Result<JsonLines> {
+        let url = self.http_url(endpoint)?;
+        let request = self.request(Method::POST, url).await?.json(body);
+        Ok(JsonLines::new(accepted(request).await?))
     }
 
     pub(crate) async fn send_json<T: DeserializeOwned>(
@@ -116,19 +174,19 @@ impl Client {
         endpoint: &str,
         body: &impl Serialize,
     ) -> Result<T> {
-        let url = url::Url::parse(&self.url("http", endpoint))?;
+        let url = self.http_url(endpoint)?;
         send(self.request(method, url).await?.json(body)).await
     }
 
     pub(crate) async fn delete(&self, endpoint: &str) -> Result<()> {
-        let url = url::Url::parse(&self.url("http", endpoint))?;
+        let url = self.http_url(endpoint)?;
         accepted(self.request(Method::DELETE, url).await?).await?;
         Ok(())
     }
 
     async fn request(&self, method: Method, url: url::Url) -> Result<RequestBuilder> {
         if let Credentials::TempToken(_) = self.credentials {
-            anyhow::bail!("a temporary token only opens a WebSocket: use other credentials");
+            bail!("a temporary token only opens a WebSocket: use other credentials");
         }
         let mut headers = self.headers().await?;
         // The body sets its own content type.
@@ -139,31 +197,26 @@ impl Client {
 
 /// Sends an HTTP request and decodes its JSON response.
 async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
-    Ok(accepted(request).await?.json().await?)
+    accepted(request).await?.json().await.map_err(Error::other)
 }
 
 /// Sends an HTTP request, and fails unless the server accepts it.
 ///
-/// When the server refuses the request, the error carries the reason it gave. The
-/// `reqwest::Error` stays available through `downcast_ref`.
+/// When the server refuses the request, the error is an [`Error::Http`].
 async fn accepted(request: RequestBuilder) -> Result<reqwest::Response> {
-    let response = request.send().await?;
-    if let Err(error) = response.error_for_status_ref() {
-        let status = response.status();
+    let response = request.send().await.map_err(Error::other)?;
+    if response.status().is_success() { Ok(response) } else { Err(refusal(response).await) }
+}
+
+/// The error for a response that is not the one asked for.
+async fn refusal(response: reqwest::Response) -> Error {
+    let status = response.status();
+    if status.is_client_error() || status.is_server_error() {
         let body = response.text().await.unwrap_or_default();
-        let error = anyhow::Error::new(error);
-        return Err(match error_detail(&body) {
-            Some(detail) => error.context(format!("error from server {status}: {detail}")),
-            None => error,
-        });
+        return Error::Http { status, detail: error_detail(&body) };
     }
     // Such as a redirect that says not where to.
-    anyhow::ensure!(
-        response.status().is_success(),
-        "unexpected status from server: {}",
-        response.status()
-    );
-    Ok(response)
+    Error::other(anyhow::anyhow!("unexpected status from server: {status}"))
 }
 
 /// The reason in an error body: a string, or a list of validation errors.
@@ -177,7 +230,7 @@ fn error_detail(body: &str) -> Option<String> {
 }
 
 /// Adds the fields of `query` that are set.
-fn add_query(url: &mut url::Url, query: &impl Serialize) -> Result<()> {
+fn add_query(url: &mut url::Url, query: &impl Serialize) -> anyhow::Result<()> {
     let serde_json::Value::Object(fields) = serde_json::to_value(query)? else {
         return Ok(());
     };
@@ -195,7 +248,7 @@ fn add_query(url: &mut url::Url, query: &impl Serialize) -> Result<()> {
 }
 
 /// Encodes an ID as one URL path segment, so that it can never reach another endpoint.
-pub(crate) fn path_segment(id: &str) -> Result<String> {
+pub(crate) fn path_segment(id: &str) -> anyhow::Result<String> {
     // `url` skips dot segments, and drops tabs and newlines.
     if matches!(id, "" | "." | "..") || id.contains(['\t', '\n', '\r']) {
         anyhow::bail!("{id:?} is not a valid ID");
@@ -209,38 +262,27 @@ pub(crate) fn path_segment(id: &str) -> Result<String> {
 mod tests {
     use crate::{ApiKey, Client, Location};
 
-    fn urls(client: &Client) -> [String; 2] {
-        [client.url("http", "usages/credits"), client.url("ws", "speech/tts")]
-    }
-
     fn client(location: Location) -> Client {
         Client::from_location(ApiKey::from("key"), location)
     }
 
     #[test]
     fn locations_select_the_regional_endpoint() {
-        let expected = [
-            "https://us.api.gradium.ai/api/usages/credits",
-            "wss://us.api.gradium.ai/api/speech/tts",
-        ];
-        assert_eq!(urls(&client(Location::US)), expected);
+        let expected = "https://us.api.gradium.ai/api/usages/credits";
+        assert_eq!(client(Location::US).url("usages/credits"), expected);
         let moved = client(Location::EU).with_base_url("http://localhost:8080/custom").unwrap();
-        assert_eq!(urls(&moved.with_location(Location::US)), expected);
+        assert_eq!(moved.with_location(Location::US).url("usages/credits"), expected);
     }
 
     #[test]
     fn base_urls_give_the_scheme_the_port_and_the_path() {
         for (base_url, expected) in [
-            ("http://localhost:8080/v2", ["http://localhost:8080/v2/", "ws://localhost:8080/v2/"]),
-            ("https://example.com", ["https://example.com/", "wss://example.com/"]),
-            ("https://example.com/api/", ["https://example.com/api/", "wss://example.com/api/"]),
+            ("http://localhost:8080/v2", "http://localhost:8080/v2/"),
+            ("https://example.com", "https://example.com/"),
+            ("https://example.com/api/", "https://example.com/api/"),
         ] {
             let client = client(Location::EU).with_base_url(base_url).unwrap();
-            let expected = [
-                expected[0].to_string() + "usages/credits",
-                expected[1].to_string() + "speech/tts",
-            ];
-            assert_eq!(urls(&client), expected);
+            assert_eq!(client.url("speech/tts"), format!("{expected}speech/tts"));
         }
     }
 

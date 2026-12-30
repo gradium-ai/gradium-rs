@@ -19,20 +19,25 @@
 
 pub mod api_keys;
 pub(crate) mod oauth;
+pub mod podcasts;
 pub mod pronunciations;
 pub mod speech;
 pub mod usages;
+pub mod voice_generator;
 pub mod voices;
 pub mod watermark;
 
 pub use api_keys::*;
+pub use podcasts::*;
 pub use pronunciations::*;
 pub use speech::*;
 pub use usages::*;
+pub use voice_generator::*;
 pub use voices::*;
 pub use watermark::*;
 
-use anyhow::{Context, Result};
+use crate::Result;
+use anyhow::Context;
 use reqwest::multipart::{Form, Part};
 use std::path::Path;
 

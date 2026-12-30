@@ -2,21 +2,18 @@
 
 use super::{ClientReqId, CloseCode, ErrorResponse, LogLevel, LogResponse, Notice, ReadyResponse};
 use crate::Client;
-use anyhow::{Context, Result};
+use crate::client::WebSocket;
+use crate::{Error, Result};
 use futures_util::{SinkExt, StreamExt, stream::SplitSink, stream::SplitStream};
 use std::{marker::PhantomData, time::Duration};
-use tokio::net::TcpStream;
-use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream,
-    tungstenite::{Error, Message, protocol::CloseFrame, protocol::frame::coding},
+use tokio_tungstenite::tungstenite::{
+    self, Message, protocol::CloseFrame, protocol::frame::coding,
 };
 
 /// How long to wait for the server to complete the close handshake.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const NORMAL_CLOSURE: CloseCode = CloseCode(1000);
-
-type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// What a server message is, whichever endpoint it comes from.
 pub(crate) enum Event<'a> {
@@ -65,8 +62,8 @@ fn split<S, R>(socket: WebSocket) -> (WebSocketSender<S>, WebSocketReceiver<R>) 
 
 impl<M: serde::Serialize> WebSocketSender<M> {
     pub async fn send(&mut self, message: &M) -> Result<()> {
-        let message = serde_json::to_string(message)?;
-        Ok(self.sink.send(Message::Text(message.into())).await?)
+        let message = serde_json::to_string(message).map_err(Error::other)?;
+        self.sink.send(Message::Text(message.into())).await.map_err(Error::other)
     }
 }
 
@@ -79,7 +76,7 @@ impl<M: ServerMessage> WebSocketReceiver<M> {
         if message.is_none()
             && let Some(code) = self.close_code.filter(|code| *code != NORMAL_CLOSURE)
         {
-            anyhow::bail!("connection closed by server with code {code}");
+            bail!("connection closed by server with code {code}");
         }
         Ok(message)
     }
@@ -92,7 +89,7 @@ impl<M: ServerMessage> WebSocketReceiver<M> {
         while let Some(message) = self.stream.next().await {
             match message {
                 Ok(Message::Text(text)) => return decode(&text).map(Some),
-                Ok(Message::Binary(_)) => anyhow::bail!("unexpected binary message"),
+                Ok(Message::Binary(_)) => bail!("unexpected binary message"),
                 Ok(Message::Close(frame)) => {
                     self.close_code = frame.map(|frame| CloseCode(u16::from(frame.code).into()));
                     return Ok(None);
@@ -101,7 +98,7 @@ impl<M: ServerMessage> WebSocketReceiver<M> {
                 Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
                 Err(error) => {
                     let context = format!("websocket error: {error}");
-                    return Err(anyhow::Error::new(error).context(context));
+                    return Err(anyhow::Error::new(error).context(context).into());
                 }
             }
         }
@@ -114,11 +111,11 @@ impl<M: ServerMessage> WebSocketReceiver<M> {
     }
 }
 
-fn decode<M: ServerMessage>(text: &str) -> Result<M> {
-    let message: M = serde_json::from_str(text)?;
+pub(crate) fn decode<M: ServerMessage>(text: &str) -> Result<M> {
+    let message: M = serde_json::from_str(text).map_err(Error::other)?;
     match message.event() {
         Event::Unknown => {
-            let value: serde_json::Value = serde_json::from_str(text)?;
+            let value: serde_json::Value = serde_json::from_str(text).map_err(Error::other)?;
             tracing::warn!(message_type = value["type"].as_str(), "Unknown response type");
         }
         Event::Ready(ready) => {
@@ -145,10 +142,12 @@ pub(crate) async fn close<S, R>(
                 break;
             }
         }
-        Ok::<(), Error>(())
+        Ok::<(), tungstenite::Error>(())
     };
     match tokio::time::timeout(CLOSE_TIMEOUT, handshake).await {
-        Ok(Ok(()) | Err(Error::ConnectionClosed | Error::AlreadyClosed)) => {}
+        Ok(
+            Ok(()) | Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed),
+        ) => {}
         Ok(Err(error)) => {
             tracing::debug!(%error, "WebSocket cleanup after response completion failed");
         }
@@ -170,12 +169,8 @@ pub(crate) fn log_server_message(log: &LogResponse) {
     }
 }
 
-pub(crate) fn server_error(error: &ErrorResponse) -> anyhow::Error {
-    let message = &error.message;
-    match error.code {
-        Some(code) => anyhow::anyhow!("error from server {code}: {message}"),
-        None => anyhow::anyhow!("error from server: {message}"),
-    }
+pub(crate) fn server_error(error: &ErrorResponse) -> Error {
+    Error::Server { code: error.code, message: error.message.clone() }
 }
 
 /// Looks for the answer to the setup in `message`. `None` means that it is still to come.
@@ -189,7 +184,7 @@ pub(crate) fn as_ready<R: ServerMessage>(message: &R) -> Result<Option<ReadyResp
         }
         Event::Error(error) => Err(server_error(error)),
         Event::EndOfStream | Event::Output => {
-            anyhow::bail!("unexpected first message from server: {message:?}")
+            bail!("unexpected first message from server: {message:?}")
         }
     }
 }
@@ -199,7 +194,9 @@ pub(crate) async fn wait_for_ready<R: ServerMessage>(
     receiver: &mut WebSocketReceiver<R>,
 ) -> Result<ReadyResponse> {
     loop {
-        let message = receiver.next_message().await?.context("connection closed by server")?;
+        let Some(message) = receiver.next_message().await? else {
+            bail!("connection closed by server");
+        };
         if let Some(ready) = as_ready(&message)? {
             return Ok(ready);
         }
@@ -224,10 +221,11 @@ pub(crate) fn check_multiplexed(
     client_req_id: Option<&ClientReqId>,
     close_ws_on_eos: Option<bool>,
 ) -> Result<()> {
-    anyhow::ensure!(client_req_id.is_some(), "client_req_id must be set for multiplexed requests");
-    anyhow::ensure!(
-        close_ws_on_eos == Some(false),
-        "close_ws_on_eos must be set to false for multiplexed requests"
-    );
+    if client_req_id.is_none() {
+        bail!("client_req_id must be set for multiplexed requests");
+    }
+    if close_ws_on_eos != Some(false) {
+        bail!("close_ws_on_eos must be set to false for multiplexed requests");
+    }
     Ok(())
 }

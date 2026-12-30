@@ -13,10 +13,10 @@ use super::{
     TextWithTimestamps, VoiceEmbedding, VoiceName, joined,
 };
 use crate::Client;
+use crate::Result;
 use crate::api::speech::exchange::Exchange;
 use crate::api::speech::websocket::{Event, ServerMessage, connect};
 use crate::api::{AudioFormat, Seconds, VoiceId};
-use anyhow::Result;
 
 pub(crate) const ENDPOINT: &str = "speech/s2s";
 

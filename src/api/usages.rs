@@ -2,7 +2,7 @@
 
 use super::Seconds;
 use crate::Client;
-use anyhow::Result;
+use crate::Result;
 
 text! {
     /// An ISO 8601 date.

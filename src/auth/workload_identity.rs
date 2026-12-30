@@ -173,7 +173,7 @@ impl WorkloadIdentity {
     /// # Errors
     ///
     /// Fails if the provider is set, but there is no identity token.
-    pub fn from_env() -> Result<Option<Self>> {
+    pub fn from_env() -> crate::Result<Option<Self>> {
         let Some(provider_id) = env("GRADIUM_PROVIDER_UID") else {
             return Ok(None);
         };
