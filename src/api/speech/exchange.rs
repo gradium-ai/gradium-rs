@@ -5,8 +5,8 @@
 
 use super::ReadyResponse;
 use super::websocket::{
-    self, Event, NORMAL_CLOSURE, ServerMessage, WebSocketReceiver, WebSocketSender, as_ready,
-    log_server_message, server_error,
+    self, Event, ServerMessage, WebSocketReceiver, WebSocketSender, as_ready, log_server_message,
+    server_error,
 };
 use anyhow::{Context, Result};
 use futures_util::{Stream, StreamExt};
@@ -101,16 +101,14 @@ where
                 }
             };
             let Some(message) = message else {
-                // A server that took the whole input and closes cleanly has said all it had
-                // to say. Otherwise the output is cut short.
-                let normal = self.receiver.close_code() == Some(NORMAL_CLOSURE);
-                let result = match self.has_sent_everything().await {
-                    Ok(sent) if sent && normal => Ok(None),
-                    Ok(_) => Err(self.closed_early()),
-                    Err(error) => Err(error),
+                // Only `end_of_stream` says that the output is complete: a server can close
+                // with code 1000 in the middle of it.
+                let error = match self.has_sent_everything().await {
+                    Ok(_) => self.closed_early(),
+                    Err(error) => error,
                 };
                 self.abandon();
-                return result;
+                return Err(error);
             };
             match message.event() {
                 Event::Log(log) => log_server_message(log),

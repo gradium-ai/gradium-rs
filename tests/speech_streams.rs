@@ -148,11 +148,9 @@ async fn a_server_error_is_reported_even_if_it_stops_the_input() -> anyhow::Resu
 #[tokio::test]
 async fn a_connection_closed_before_the_end_is_an_error() -> anyhow::Result<()> {
     // With the whole input received or not, and the code of the close.
-    for (whole_input, code, complete) in [
-        (true, CloseCode::Normal, true),
-        (true, CloseCode::Error, false),
-        (false, CloseCode::Normal, false),
-    ] {
+    for (whole_input, code) in
+        [(true, CloseCode::Normal), (true, CloseCode::Error), (false, CloseCode::Normal)]
+    {
         let (client, server) = server(move |mut socket| async move {
             receive(&mut socket).await?;
             if whole_input {
@@ -168,15 +166,9 @@ async fn a_connection_closed_before_the_end_is_an_error() -> anyhow::Result<()> 
             TextInput::from_stream(stream::iter([Ok("Hello")]).chain(stream::pending()))
         };
 
-        let result = client.tts(setup(), text).await;
+        let error = client.tts(setup(), text).await.expect_err("the output is cut short");
 
-        match result {
-            Ok(result) => assert!(complete && result.raw_data() == [1, 2]),
-            Err(error) => {
-                assert!(!complete);
-                assert!(error.to_string().contains("closed by server before the end"), "{error}");
-            }
-        }
+        assert!(error.to_string().contains("closed by server before the end"), "{error}");
         server.await??;
     }
     Ok(())

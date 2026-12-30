@@ -14,7 +14,7 @@ use tokio_tungstenite::{
 /// How long to wait for the server to complete the close handshake.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(crate) const NORMAL_CLOSURE: CloseCode = CloseCode(1000);
+const NORMAL_CLOSURE: CloseCode = CloseCode(1000);
 
 type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 

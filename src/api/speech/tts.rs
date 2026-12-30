@@ -291,8 +291,8 @@ impl TtsStream {
     ///
     /// # Errors
     ///
-    /// Fails if the server ends the request with an error, if the connection drops before
-    /// the end, or if the input fails.
+    /// Fails if the server ends the request with an error, if the connection closes before
+    /// the server's `end_of_stream`, whatever the code, or if the input fails.
     pub async fn next_message(&mut self) -> Result<Option<TtsResponse>> {
         let message = self.exchange.next_message().await?;
         if let Some(TtsResponse::Text(text)) = &message {
