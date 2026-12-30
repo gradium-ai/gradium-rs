@@ -1,21 +1,28 @@
+//! Speaks a text, and writes the audio to a file.
+
 use anyhow::Result;
 use clap::Parser;
+use gradium::{
+    ApiKey, Client,
+    api::{AudioFormat, TtsSetup},
+    client::BaseUrl,
+};
 
 #[derive(Parser, Debug)]
 struct Args {
-    #[clap(long)]
+    #[arg(long)]
     text: String,
 
-    #[clap(long)]
+    #[arg(long)]
     out_file: String,
 
-    #[clap(long)]
-    api_key: Option<String>,
+    #[arg(long)]
+    api_key: Option<ApiKey>,
 
-    #[clap(long)]
-    base_url: Option<String>,
+    #[arg(long)]
+    base_url: Option<BaseUrl>,
 
-    #[clap(long)]
+    #[arg(long)]
     streaming: bool,
 }
 
@@ -23,34 +30,27 @@ struct Args {
 async fn main() -> Result<()> {
     let args = Args::parse();
 
-    let client = gradium::client::Client::from_env(args.base_url, args.api_key)?;
-    let setup = gradium::protocol::tts::Setup::new("m86j6D7UZpGzHsNu")
-        .with_output_format(gradium::protocol::AudioFormat::Wav);
+    let client = Client::from_env(args.base_url, args.api_key.map(Into::into))?;
+    let setup =
+        TtsSetup::builder().voice_id("Bla6SbVMczYnOhfK").output_format(AudioFormat::Wav).build();
 
     if args.streaming {
-        use gradium::protocol::tts::Response;
+        use tokio::io::AsyncWriteExt;
 
-        let mut stream = client.tts_stream(setup).await?;
+        let mut stream = client.tts_stream(setup, &args.text).await?;
         println!("request-id: {}", stream.request_id());
-        stream.send_text(&args.text).await?;
-        stream.send_eos().await?;
-        let mut all_raw = vec![];
-        while let Some(data) = stream.next_message().await? {
-            match data {
-                Response::Audio(audio) => {
-                    let raw = audio.raw_audio()?;
-                    all_raw.push(raw)
-                }
-                Response::Text(text) => println!("{text:?}"),
-                _ => {}
-            }
+        let mut out_file = tokio::fs::File::create(&args.out_file).await?;
+        while let Some(chunk) = stream.next_audio().await? {
+            out_file.write_all(&chunk.audio).await?;
         }
-        let raw_data = all_raw.concat();
-        tokio::fs::write(&args.out_file, raw_data).await?;
+        out_file.flush().await?;
+        for row in stream.text_with_timestamps() {
+            println!("{row:?}");
+        }
     } else {
-        // Non-streaming case, a single call to `gradium::tts` can be used to
+        // Non-streaming case, a single call to `client.tts` can be used to
         // generate the audio.
-        let tts_result = client.tts(&args.text, setup).await?;
+        let tts_result = client.tts(setup, &args.text).await?;
         println!("request-id: {}", tts_result.request_id());
         for row in tts_result.text_with_timestamps() {
             println!("{row:?}");

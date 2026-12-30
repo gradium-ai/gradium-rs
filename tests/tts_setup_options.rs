@@ -1,5 +1,8 @@
 use futures_util::{SinkExt, StreamExt};
-use gradium::{Client, protocol::tts};
+use gradium::{
+    ApiKey, Client, Location,
+    api::{StreamId, TtsSetup},
+};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -48,22 +51,24 @@ async fn custom_setup_and_multiple_audio_streams_round_trip() -> anyhow::Result<
         websocket.send(Message::Text(json!({"type":"end_of_stream"}).to_string().into())).await?;
         Ok::<(), anyhow::Error>(())
     });
-    let client = Client::new("test-key").with_base_url(&format!("http://{address}/api"))?;
-    let setup = tts::Setup::default()
-        .with_voice_emb("AQI=")
-        .with_pronunciation_id("pronunciation")
-        .with_additional_voice_ids(vec!["speaker-2".into()])
-        .with_additional_voice_embs(vec!["AwQ=".into()])
-        .with_retry_for_s(2.0)
-        .with_client_req_id("custom-request");
+    let client = Client::from_location(ApiKey::from("test-key"), Location::Default)
+        .with_base_url(format!("http://{address}/api"))?;
+    let setup = TtsSetup::builder()
+        .voice_emb("AQI=")
+        .pronunciation_id("pronunciation")
+        .additional_voice_ids(["speaker-2"])
+        .additional_voice_embs(["AwQ="])
+        .retry_for_s(2.0)
+        .client_req_id("custom-request")
+        .build();
     let result =
-        tokio::time::timeout(std::time::Duration::from_secs(5), client.tts("Hello", setup))
+        tokio::time::timeout(std::time::Duration::from_secs(5), client.tts(setup, "Hello"))
             .await??;
     assert_eq!(result.raw_data(), [1, 2, 3, 4]);
     assert_eq!(result.audio_streams().len(), 2);
-    assert_eq!(result.audio_streams()[0].name.as_deref(), Some("speaker-1"));
-    assert_eq!(result.audio_streams()[1].stream_id, 1);
-    assert_eq!(result.audio_streams()[1].name.as_deref(), Some("speaker-2"));
+    assert_eq!(result.audio_streams()[0].name, Some("speaker-1".into()));
+    assert_eq!(result.audio_streams()[1].stream_id, StreamId(1));
+    assert_eq!(result.audio_streams()[1].name, Some("speaker-2".into()));
     assert_eq!(result.audio_streams()[1].data, [5, 6, 7, 8]);
     server.await??;
     Ok(())
@@ -71,7 +76,7 @@ async fn custom_setup_and_multiple_audio_streams_round_trip() -> anyhow::Result<
 
 #[test]
 fn default_setup_omits_custom_voice_options() {
-    let setup = serde_json::to_value(tts::Setup::default()).unwrap();
+    let setup = serde_json::to_value(TtsSetup::builder().build()).unwrap();
     for field in ["voice_emb", "additional_voice_ids", "additional_voice_embs", "retry_for_s"] {
         assert!(setup.get(field).is_none());
     }

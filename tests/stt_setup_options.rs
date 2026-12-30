@@ -1,5 +1,8 @@
 use futures_util::{SinkExt, StreamExt};
-use gradium::{Client, protocol::stt};
+use gradium::{
+    ApiKey, Client, Location,
+    api::{SttResponse, SttSetup},
+};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -58,41 +61,40 @@ async fn setup_audio_flush_and_eos_round_trip() -> anyhow::Result<()> {
                     }
                     Ok::<(), anyhow::Error>(())
                 });
-                let client =
-                    Client::new("test-key").with_base_url(&format!("http://{address}/api"))?;
-                let mut setup = stt::Setup::default()
-                    .with_keyword_boost_id("keywords")
-                    .with_retry_for_s(2.5)
-                    .with_close_ws_on_eos(false)
-                    .with_json_config(&json!({"temperature":0.2}));
-                if correlated {
-                    setup = setup.with_client_req_id("request");
-                }
-                let mut stream = client.stt_stream(setup).await?;
+                let client = Client::from_location(ApiKey::from("test-key"), Location::Default)
+                    .with_base_url(format!("http://{address}/api"))?;
+                let setup = SttSetup::builder()
+                    .keyword_boost_id("keywords")
+                    .maybe_client_req_id(correlated.then_some("request"))
+                    .retry_for_s(2.5)
+                    .close_ws_on_eos(false)
+                    .json_config(&json!({"temperature":0.2}))
+                    .build();
+                let mut stream = client.stt_realtime(setup).await?;
                 if split {
                     let (mut sender, mut receiver) = stream.split();
-                    sender.send_audio(vec![1, 2]).await?;
-                    sender.send_audio_base64("AwQ=".into()).await?;
-                    sender.send_flush(42).await?;
-                    sender.send_audio(vec![5, 6]).await?;
+                    sender.send_audio([1, 2]).await?;
+                    sender.send_audio_base64("AwQ=").await?;
+                    sender.send_flush(42_i64).await?;
+                    sender.send_audio([5, 6]).await?;
                     sender.send_eos().await?;
                     assert!(matches!(
                         receiver.next_message().await?,
-                        Some(stt::Response::Flushed { flush_id: 42, .. })
+                        Some(SttResponse::Flushed(flushed)) if flushed.flush_id == 42
                     ));
-                    assert!(matches!(receiver.next_message().await?, Some(stt::Response::Text(_))));
+                    assert!(matches!(receiver.next_message().await?, Some(SttResponse::Text(_))));
                     assert!(receiver.next_message().await?.is_none());
                 } else {
-                    stream.send_audio(vec![1, 2]).await?;
-                    stream.send_audio_base64("AwQ=".into()).await?;
-                    stream.send_flush(42).await?;
-                    stream.send_audio(vec![5, 6]).await?;
+                    stream.send_audio([1, 2]).await?;
+                    stream.send_audio_base64("AwQ=").await?;
+                    stream.send_flush(42_i64).await?;
+                    stream.send_audio([5, 6]).await?;
                     stream.send_eos().await?;
                     assert!(matches!(
                         stream.next_message().await?,
-                        Some(stt::Response::Flushed { flush_id: 42, .. })
+                        Some(SttResponse::Flushed(flushed)) if flushed.flush_id == 42
                     ));
-                    assert!(matches!(stream.next_message().await?, Some(stt::Response::Text(_))));
+                    assert!(matches!(stream.next_message().await?, Some(SttResponse::Text(_))));
                     assert!(stream.next_message().await?.is_none());
                 }
                 server.await??;
@@ -106,37 +108,12 @@ async fn setup_audio_flush_and_eos_round_trip() -> anyhow::Result<()> {
 
 #[test]
 fn default_setup_preserves_server_defaults() {
-    let setup = serde_json::to_value(stt::Setup::default()).unwrap();
+    let setup = serde_json::to_value(SttSetup::builder().build()).unwrap();
     for field in ["keyword_boost_id", "client_req_id", "retry_for_s", "close_ws_on_eos"] {
         assert!(setup.get(field).is_none());
     }
-    let setup: stt::Setup =
+    let setup: SttSetup =
         serde_json::from_value(json!({"model_name":"default", "input_format":"pcm"})).unwrap();
     assert!(setup.close_ws_on_eos.is_none());
     assert!(setup.client_req_id.is_none());
-}
-
-#[test]
-fn request_types_round_trip_with_optional_correlation() {
-    for request in [
-        json!({"type":"audio", "audio":"AQI="}),
-        json!({"type":"flush", "flush_id":42}),
-        json!({"type":"end_of_stream"}),
-    ] {
-        for client_req_id in [None, Some("request")] {
-            let mut expected = request.clone();
-            if let Some(client_req_id) = client_req_id {
-                expected["client_req_id"] = json!(client_req_id);
-            }
-            let parsed: stt::Request = serde_json::from_value(expected.clone()).unwrap();
-            let actual_client_req_id = match &parsed {
-                stt::Request::Audio(audio) => audio.client_req_id.as_deref(),
-                stt::Request::Flush { client_req_id, .. }
-                | stt::Request::EndOfStream { client_req_id } => client_req_id.as_deref(),
-                stt::Request::Setup(_) => panic!("unexpected setup"),
-            };
-            assert_eq!(actual_client_req_id, client_req_id);
-            assert_eq!(serde_json::to_value(parsed).unwrap(), expected);
-        }
-    }
 }

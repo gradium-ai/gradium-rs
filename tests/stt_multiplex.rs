@@ -1,5 +1,5 @@
 use futures_util::{SinkExt, StreamExt};
-use gradium::{Client, protocol::stt};
+use gradium::{ApiKey, Client, Location, api::SttSetup};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -19,8 +19,8 @@ fn responses() -> Vec<Value> {
     ]
 }
 
-fn setup(id: &str) -> stt::Setup {
-    stt::Setup::default().with_client_req_id(id).with_close_ws_on_eos(false)
+fn setup(id: &str) -> SttSetup {
+    SttSetup::builder().client_req_id(id).close_ws_on_eos(false).build()
 }
 
 #[tokio::test]
@@ -52,34 +52,34 @@ async fn multiplex_routes_interleaved_responses_and_preserves_request_failures()
                 ws.close(None).await?;
                 Ok::<(), anyhow::Error>(())
             });
-            let client = Client::new("test-key").with_base_url(&format!("http://{address}/api"))?;
+            let client = Client::from_location(ApiKey::from("test-key"), Location::Default).with_base_url(format!("http://{address}/api"))?;
             let mut stream = client.stt_multiplex().await?;
             if split {
                 let (mut sender, mut receiver) = stream.split();
-                assert!(sender.send_setup(stt::Setup::default()).await.is_err());
-                assert!(sender.send_setup(stt::Setup::default().with_client_req_id("invalid")).await.is_err());
+                assert!(sender.send_setup(SttSetup::builder().build()).await.is_err());
+                assert!(sender.send_setup(SttSetup::builder().client_req_id("invalid").build()).await.is_err());
                 sender.send_setup(setup("a")).await?;
                 sender.send_setup(setup("b")).await?;
-                sender.send_audio(vec![1, 2], "a").await?;
-                sender.send_audio_base64("AwQ=".into(), "b").await?;
-                sender.send_flush(42, "b").await?;
+                sender.send_audio([1, 2], "a").await?;
+                sender.send_audio_base64("AwQ=", "b").await?;
+                sender.send_flush(42_i64, "b").await?;
                 sender.send_eos("a").await?;
-                sender.send_audio(vec![5, 6], "b").await?;
+                sender.send_audio([5, 6], "b").await?;
                 sender.send_eos("b").await?;
                 for expected in responses() {
                     assert_eq!(serde_json::to_value(receiver.next_message().await?.unwrap())?, expected);
                 }
                 assert!(receiver.next_message().await?.is_none());
             } else {
-                assert!(stream.send_setup(stt::Setup::default()).await.is_err());
-                assert!(stream.send_setup(stt::Setup::default().with_client_req_id("invalid")).await.is_err());
+                assert!(stream.send_setup(SttSetup::builder().build()).await.is_err());
+                assert!(stream.send_setup(SttSetup::builder().client_req_id("invalid").build()).await.is_err());
                 stream.send_setup(setup("a")).await?;
                 stream.send_setup(setup("b")).await?;
-                stream.send_audio(vec![1, 2], "a").await?;
-                stream.send_audio_base64("AwQ=".into(), "b").await?;
-                stream.send_flush(42, "b").await?;
+                stream.send_audio([1, 2], "a").await?;
+                stream.send_audio_base64("AwQ=", "b").await?;
+                stream.send_flush(42_i64, "b").await?;
                 stream.send_eos("a").await?;
-                stream.send_audio(vec![5, 6], "b").await?;
+                stream.send_audio([5, 6], "b").await?;
                 stream.send_eos("b").await?;
                 for expected in responses() {
                     assert_eq!(serde_json::to_value(stream.next_message().await?.unwrap())?, expected);

@@ -1,0 +1,39 @@
+name: Integration
+
+# Runs the tests that call the live Gradium API.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration:
+    name: Integration tests
+    # GitHub gives no identity to the pull requests of forks.
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # for the GitHub identity token
+    env:
+      GRADIUM_PROVIDER_UID: ${{ vars.GRADIUM_PROVIDER_UID }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      # The other tests use no TLS: this is where each backend is tried.
+      - name: Test with native-tls
+        run: cargo test --locked --test integration --no-default-features --features native-tls -- --ignored
+      - name: Test with rustls
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --test integration --no-default-features --features rustls -- --ignored
